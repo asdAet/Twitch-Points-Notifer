@@ -1,0 +1,31 @@
+services:
+  twitch-points-bot:
+    command: ["python", "-u", "api_supervisor.py"]
+    build: .
+    restart: unless-stopped
+
+    env_file: .env
+
+    environment:
+      BOT_DB: /data/bot.sqlite3
+      MINER_CONTAINER: miner
+
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - /root/twitch_farmer/run.py:/miner-config/run.py
+      - ./data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+
+    read_only: true
+
+    cap_drop:
+      - ALL
+
+    security_opt:
+      - no-new-privileges:true
+
+    tmpfs:
+      - /tmp
+
+    pids_limit: 128
