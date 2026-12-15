@@ -58,7 +58,7 @@
   смонтировать **этот же файл** в `/usr/src/app/run.py`; файл не заменяется
   на месте (inode bind mount), правки делаются in-place;
 - `/root/twitch_notif/.env` — секреты (режим `600`, не коммитится, не копируется в образ, не заменяется при обновлении).
-  Шаблон: `.env.example` (скопируйте в `.env` и заполните).
+  Шаблон: `exemple.env` (дубликат `.env.example`); скопируйте в `.env` и заполните.
 
 ### `.env`
 
@@ -78,22 +78,41 @@ MINER_API_KEY=<не менее 32 символов>
 
 ### Запуск / обновление
 
-Обновление Python-кода — одной docker-командой (без копирования и без пересборки образа), из каталога деплоя:
+Deployment только через Docker: на целевой машине в каталоге деплоя (`compose.yaml`, `.env`, `data/`) выполните:
 
 ```bash
 cd /root/twitch_notif
-docker compose up -d --no-deps --force-recreate twitch-points-bot
+./i.sh
 ```
 
-Код (`bot/`, `collector.py`, `start.py`, `miner_api.py`, `api_supervisor.py`) примонтирован в контейнер read-only,
-поэтому пересоздание контейнера подхватывает новую версию. Образ пересобирать не нужно, если не менялись
-`Dockerfile`/`requirements.txt`/базовый образ. `.env`, `data/` и miner не затрагиваются.
+`i.sh` делает `git pull` и `docker compose up -d --build --no-deps --force-recreate twitch-points-bot`.
+Эквивалент вручную — те же две команды. Реестр образов не используется: образ собирается локально из `Dockerfile`.
+Имя каталога может отличаться; важны только пути, указанные в `compose.yaml`.
 
-Если менялись зависимости или `Dockerfile`:
+Раньше `install.sh` копировал файлы в `/root/twitch_notif`: код лежал внутри образа, поэтому обновление означало
+«получить файлы и пересобрать образ». Сейчас Python-код (`bot/`, `collector.py`, `start.py`, `miner_api.py`,
+`api_supervisor.py`) примонтирован с хоста read-only, поэтому достаточно `git pull` и пересоздания контейнера;
+`--build` нужен, только если менялись `Dockerfile`, `requirements.txt` или базовый образ. `i.sh` всё равно
+собирает образ, чтобы не пропустить такие изменения. Старые `install.sh`, `install_api.sh` и `hashes.json`
+удалены: копирование и проверка хешей больше не являются частью деплоя. `.env`, `data/` и miner не затрагиваются.
+
+### Удаление старого контейнера
+
+Удалить только контейнер этого проекта (данные в `./data` сохраняются):
 
 ```bash
-docker compose up -d --build --no-deps --force-recreate twitch-points-bot
+cd /root/twitch_notif
+docker compose rm -s -f twitch-points-bot
+docker compose up -d twitch-points-bot
 ```
+
+Полностью удалить контейнеры проекта, созданные compose (сеть тоже, тома и `./data` — нет):
+
+```bash
+docker compose down
+```
+
+Если нужно удалить всё, включая образ и данные, делайте это вручную и только после резервной копии `data/`.
 
 
 ## API
