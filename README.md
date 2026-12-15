@@ -53,9 +53,9 @@
 
 Нужны Docker с Compose и Python 3. Рабочие каталоги по скриптам:
 
-- `/root/twitch_notif` — сюда устанавливаются исходники проекта и запускаются `install.sh` / `install_api.sh`;
+- `/root/twitch_notif` — рабочий каталог деплоя (здесь лежит `compose.yaml`, `.env`, `data/`);
 - `/root/twitch_farmer/run.py` — файл майнера, смонтированный в контейнер; существующий майнер обязан
-  смонтировать **этот же файл** в `/usr/src/app/run.py` (проверяется `install_api.sh`); файл не заменяется
+  смонтировать **этот же файл** в `/usr/src/app/run.py`; файл не заменяется
   на месте (inode bind mount), правки делаются in-place;
 - `/root/twitch_notif/.env` — секреты (режим `600`, не коммитится, не копируется в образ, не заменяется при обновлении).
   Шаблон `.env` в репозитории не поставляется — заведите `.env` вручную.
@@ -71,31 +71,30 @@ MINER_API_KEY=<не менее 32 символов>
 - `BOT_TOKEN` — токен бота от @BotFather; `TELEGRAM_USER_ID` — ваш числовой Telegram ID (не ник и не телефон);
   бот принимает команды только от этого пользователя в личном чате; напишите боту `/start` после запуска;
 - `MINER_API_KEY` — ключ API, **не менее 32 символов** (иначе `miner_api` не стартует), передаётся заголовком
-  `X-API-Key`; никому не сообщайте; `install_api.sh`, если ключа нет, генерирует надёжный и дописывает в `.env`;
+  `X-API-Key`; никому не сообщайте; сгенерируйте, например: `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`;
 - `BOT_DB` — путь к SQLite внутри контейнера; `compose.yaml` ставит `/data/bot.sqlite3`; при запуске вручную задавайте явно;
 - `MINER_CONTAINER` — имя контейнера майнера; `compose.yaml` ставит `miner`; при запуске вручную задавайте явно.
 - `LOG_RETENTION_DAYS` — срок хранения датированных архивов лога майнера (`*.log.YYYY-MM-DD`) в днях; старые удаляются автоматически. `0` — отключить. По умолчанию `7`. Активный лог не удаляется.
 
-### `install.sh` и `install_api.sh`
+### Запуск / обновление
+
+Обновление Python-кода — одной docker-командой (без копирования и без пересборки образа), из каталога деплоя:
 
 ```bash
 cd /root/twitch_notif
-./install.sh        # полная установка/обновление одного контейнера
-./install_api.sh    # добавить/проверить API-часть (miner_api, порт, монтирование run.py, MINER_API_KEY)
+docker compose up -d --no-deps --force-recreate twitch-points-bot
 ```
 
-- `install.sh` проверяет исходники по `hashes.json` (SHA-256, `new`, известные `allowed` для `miner_api.py`/`collector.py`),
-  буквальные строки `Dockerfile`/`compose.yaml`, `.env`, `docker compose config -q`, копирует файлы,
-  ставит права `data`, `python3 -m py_compile`, собирает образ, запускает контейнер без перезапуска майнера
-  и **не удаляет базу и `.env`**; при ошибке до старта восстанавливает прежние файлы (временные копии
-  создаются и удаляются автоматически);
-- `install_api.sh` идемпотентно проверяет/добавляет `COPY miner_api.py api_supervisor.py ./`,
-  `command`, `127.0.0.1:8765:8765`, монтирование `/miner-config/run.py`, `docker-cli`, корректный `MINER_API_KEY`,
-  проверяет, что `miner` смонтировал тот же `/root/twitch_farmer/run.py`, и что `run.py` поддерживается,
-  затем пересобирает и перезапускает контейнер;
-- при обновлении `miner_api.py` / `collector.py` `hashes.json` обязателен: `new` = SHA-256 исходника,
-  текущий развёрнутый хэш должен быть в `allowed`; `tampermonkey_script.js` тоже покрыт `new`, но не участвует
-  в проверке развёрнутого файла.
+Код (`bot/`, `collector.py`, `start.py`, `miner_api.py`, `api_supervisor.py`) примонтирован в контейнер read-only,
+поэтому пересоздание контейнера подхватывает новую версию. Образ пересобирать не нужно, если не менялись
+`Dockerfile`/`requirements.txt`/базовый образ. `.env`, `data/` и miner не затрагиваются.
+
+Если менялись зависимости или `Dockerfile`:
+
+```bash
+docker compose up -d --build --no-deps --force-recreate twitch-points-bot
+```
+
 
 ## API
 
@@ -141,12 +140,12 @@ cd /root/twitch_notif
 
 ### Smoke-проверки (smoke checks)
 
-- `install.sh` после старта: `GET http://127.0.0.1:8765/v1/lists` с `X-API-Key` из `.env`, проверка
-  `white`/`black`, до ~25 попыток; при неуспехе — `docker compose logs --tail=50 twitch-points-bot`;
-- `install_api.sh` после старта: `GET http://127.0.0.1:8765/v1/channels` с `X-API-Key`, `channels` из `run.py`;
+- после обновления: `docker compose logs --tail 50 twitch-points-bot` и/или
+  `curl -sS -H "X-API-Key: $MINER_API_KEY" http://127.0.0.1:8765/v1/lists` (ключ из `.env`);
+- каналы из run.py: `curl -sS -H "X-API-Key: $MINER_API_KEY" http://127.0.0.1:8765/v1/channels`;
 - вручную: `docker compose ps`, `docker compose logs --tail 30 twitch-points-bot`,
   `curl -sS -H "X-API-Key: $MINER_API_KEY" http://127.0.0.1:8765/v1/lists` (ключ не печатать в логи);
-- `docker compose config -q`, `python3 -m py_compile`, проверки образа в `install*.sh`.
+- перед деплоем/после правок: `python3 -m py_compile miner_api.py collector.py api_supervisor.py start.py bot/*.py`, `docker compose config -q`.
 
 ## Userscript (Tampermonkey)
 
@@ -155,8 +154,7 @@ cd /root/twitch_notif
 HTTPS, `http` допускается лишь для `localhost` / `127.0.0.1` / `[::1]`, SSH-туннель для `127.0.0.1:8765`;
 **API-ключ нельзя отправлять на `twitch.tv` / `*.twitch.tv`** (`isForbiddenApiHost` проверяет `apiRequest()`
 и `saveConfig()`, hostname нормализуется: скобки IPv6 снимаются, регистр понижается); произвольные
-HTTPS-серверы API при этом поддерживаются. Файл покрыт `hashes.json` (`new`), обновлять SHA-256 после правки.
-Ключ хранится в Tampermonkey и не передаётся другим.
+HTTPS-серверы API при этом поддерживаются. Ключ хранится в Tampermonkey и не передаётся другим.
 
 ## Остаточные риски
 
@@ -183,15 +181,14 @@ HTTPS-серверы API при этом поддерживаются. Файл 
    но `isForbiddenApiHost` запрещает отправку API-ключа на `twitch.tv`/`*.twitch.tv`, HTTPS для удалённых
    серверов, `redirect: 'error'`, `anonymous`, проверки userinfo/query; произвольные HTTPS-API-серверы всё ещё
    доверяются, а UI не защищён от всего, что выполняется в контексте страницы. Проверяйте изменения
-   userscript и держите актуальный `hashes.json`.
+   userscript перед установкой.
 4. **Незафиксированная (unpinned) версия `docker-cli` в apt.** См. «Остаточный риск сборки» ниже.
 
 ### Остаточный риск сборки (docker-cli)
 
 Базовый образ Python и все Python-зависимости зафиксированы по SHA-256. Пакет `docker-cli` устанавливается
 из apt **без фиксации версии**: при сборке образа может попасть другая версия из репозитория Debian.
-Это известный остаточный supply-chain риск; буквальная apt-строка в `Dockerfile` и проверки `install*.sh`
-намеренно не менялись.
+Это известный остаточный supply-chain риск.
 
 ## Диагностика
 
