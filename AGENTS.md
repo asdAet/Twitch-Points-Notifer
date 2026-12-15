@@ -3,7 +3,7 @@
 ## Source of truth
 - `compose.yaml` + `Dockerfile` describe the deployed system; `README.md` is partly stale.
 - `compose.yaml` overrides `Dockerfile CMD`: entrypoint is `api_supervisor.py` → `start.py` (`collector.py` + `bot.main`) plus `miner_api` in one container. Don't "fix" the CMD mismatch without changing compose.
-- Deploy dir is `/root/twitch_notif` (contains `compose.yaml`, `.env`, `data/`). README's `/opt/twitch-log-bot`, `.env.example`, systemd collector, and "no docker.sock" do not exist in tracked code.
+- Deploy dir is `/root/twitch_notif` (contains `compose.yaml`, `.env`, `data/`). README's `/opt/twitch-log-bot`, systemd collector, and "no docker.sock" do not exist in tracked code.
 
 ## Repo-specific invariants
 - Shared state is SQLite WAL. Compose sets `BOT_DB=/data/bot.sqlite3`; `collector.py` defaults to `/opt/twitch-log-bot/data/bot.sqlite3`, API/bot to `/data/bot.sqlite3`. Set `BOT_DB` explicitly when running locally.
