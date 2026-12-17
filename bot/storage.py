@@ -478,6 +478,29 @@ class Storage:
                     Storage.reevaluate_channel(c, cid, reset=key == 'aggregate_shortage_global')
 
     @staticmethod
+    def purge_channel(c, login):
+        """Remove all stored log-derived data and per-channel settings for a login."""
+        if not isinstance(login, str) or not login:
+            return 0
+        rows = c.execute(
+            'SELECT id FROM channels WHERE login=? COLLATE NOCASE',
+            (login,)
+        ).fetchall()
+        for row in rows:
+            cid = row['id']
+            c.execute('DELETE FROM watches WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM outbox WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM rewards WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM channels WHERE id=?', (cid,))
+            for key in ('retention', 'aggregate_shortage', 'online_only'):
+                c.execute('DELETE FROM settings WHERE key=?', (key + ':' + cid,))
+        c.execute(
+            'DELETE FROM channel_online WHERE login=? COLLATE NOCASE',
+            (login,)
+        )
+        return len(rows)
+
+    @staticmethod
     def delivered(c, item):
         current = c.execute(
             'SELECT * FROM outbox WHERE id=? AND event_token=?',

@@ -50,6 +50,10 @@ def is_default_reward(channel_id, reward_id):
 
 def render(view):
     parts=view.split(':'); kind=parts[0]; rows=[]
+    miner_channels=[]; miner_error=None
+    if kind in ('home','channels','watched'):
+        try: miner_channels=miner.config()
+        except miner.Problem as e: miner_error=e.msg
     if kind in ('profiles','pdelete'):
         try:
             state=profiles.list_profiles()
@@ -69,7 +73,18 @@ def render(view):
     with db.db() as c:
         if kind=='home':
             p=int(parts[1]) if len(parts)>1 else 0
-            channels=list(c.execute("""SELECT ch.*,EXISTS(SELECT 1 FROM watches w WHERE w.channel_id=ch.id) AS has_watch FROM channels ch WHERE login<>''""").fetchall())
+            stored={
+                row['login'].lower(): row for row in c.execute(
+                    """SELECT ch.*,EXISTS(SELECT 1 FROM watches w WHERE w.channel_id=ch.id) AS has_watch FROM channels ch WHERE login<>''"""
+                ).fetchall()
+            }
+            channels=[]
+            for item in miner_channels:
+                row=stored.get(item['login'].lower())
+                channels.append(
+                    dict(row) if row is not None else
+                    {'id':None,'login':item['login'],'balance':None,'alerts':0,'has_watch':0}
+                )
             def home_sort_key(item):
                 missing=shortage(c,item)
                 if missing == 0:
@@ -80,13 +95,14 @@ def render(view):
             channels.sort(key=home_sort_key)
             p=max(0,min(p,max(0,(len(channels)-1)//PAGE)))
             n=sum(1 for x in channels if x['alerts'] and x['has_watch'])
-            text=f"📊 Статистика\nКаналов в логе: {len(channels)}\nС уведомлениями: {n}\nПоследние данные: {db.get(c,'last_data','нет')} (время лога)\n"
+            text=f"📊 Статистика\nКаналов в майнере: {len(channels)}\nС уведомлениями: {n}\nПоследние данные: {db.get(c,'last_data','нет')} (время лога)\n"
             for x in channels[p*PAGE:(p+1)*PAGE]:
                 b=f"{x['balance']:,}" if x['balance'] is not None else 'нет данных'
                 missing=shortage(c,x)
                 icon='✅' if missing==0 else '🟡' if missing is not None else '⬜'
                 suffix='' if missing is None else f" · −{missing:,}" if missing else ' · готово'
                 text+=f"\n{icon} {x['login']} — {b}{suffix}"
+            if miner_error: text+='\n\n⚠️ Майнер недоступен: '+miner_error
             status=source_status(c)
             if status!='ok': text+='\n\n⚠️ '+status
             rows=[
@@ -172,10 +188,17 @@ def render(view):
                 p=int(parts[1])
             where="WHERE ch.login<>''"
             if kind=='watched': where+=" AND ch.alerts=1 AND EXISTS (SELECT 1 FROM watches w WHERE w.channel_id=ch.id)"
-            channels=c.execute(f"SELECT ch.rowid,ch.*,EXISTS(SELECT 1 FROM watches w WHERE w.channel_id=ch.id) AS has_watch FROM channels ch {where} ORDER BY login").fetchall()
+            miner_logins={x['login'].lower() for x in miner_channels}
+            channels=[
+                row for row in c.execute(
+                    f"SELECT ch.rowid,ch.*,EXISTS(SELECT 1 FROM watches w WHERE w.channel_id=ch.id) AS has_watch FROM channels ch {where} ORDER BY login"
+                ).fetchall()
+                if row['login'].lower() in miner_logins
+            ]
             p=max(0,min(p,max(0,(len(channels)-1)//PAGE)))
             if kind=='channels': db.put(c,'channels_page',p)
             text=('Каналы' if kind=='channels' else 'Каналы с уведомлениями')+f': {len(channels)}'
+            if miner_error: text+='\n\n⚠️ Майнер недоступен: '+miner_error
             # ЦВЕТА КНОПОК: зелёный — уведомления активны.
             for x in channels[p*PAGE:(p+1)*PAGE]:
                 active=bool(x['has_watch'] and x['alerts'])

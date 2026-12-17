@@ -895,5 +895,102 @@ class RewardTrackingTests(unittest.TestCase):
                 self.assertEqual(tuple(row), (1, 0))
 
 
+class ChannelCleanupTests(unittest.TestCase):
+    """Blacklisting removes all stored data for a channel."""
+
+    CONFIG = b"import twitch_miner\nfrom twitch_miner import Streamer\ntwitch_miner.mine([Streamer('alpha')])\n"
+
+    def _seed(self, db_path):
+        from bot.storage import Storage
+        st = Storage(db_path)
+        with st.db() as c:
+            c.execute(
+                "INSERT INTO channels(id,login,balance,alerts) VALUES('1','alpha',500,1)"
+            )
+            c.execute(
+                "INSERT INTO rewards(channel_id,id,title,cost,enabled,present) "
+                "VALUES('1','r','Reward',100,1,1)"
+            )
+            c.execute(
+                "INSERT INTO watches(channel_id,reward_id,watch_token) "
+                "VALUES('1','r','tok')"
+            )
+            c.execute(
+                "INSERT INTO outbox(channel_id,reward_id,message,kind,event_token) "
+                "VALUES('1','r','msg','ready','tok')"
+            )
+            c.execute("INSERT INTO settings(key,value) VALUES('retention:1','yes')")
+            c.execute(
+                "INSERT INTO channel_online(login,state,observed_at) "
+                "VALUES('alpha','online','now')"
+            )
+        return st
+
+    def _assert_purged(self, db_path):
+        from bot.storage import Storage
+        st = Storage(db_path)
+        with st.db() as c:
+            for sql in (
+                "SELECT count(*) FROM channels WHERE login='alpha'",
+                "SELECT count(*) FROM rewards WHERE channel_id='1'",
+                "SELECT count(*) FROM watches WHERE channel_id='1'",
+                "SELECT count(*) FROM outbox WHERE channel_id='1'",
+                "SELECT count(*) FROM settings WHERE key='retention:1'",
+                "SELECT count(*) FROM channel_online WHERE login='alpha'",
+            ):
+                self.assertEqual(c.execute(sql).fetchone()[0], 0, sql)
+
+    def test_blacklist_in_miner_removes_channel_from_miner_and_purges(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, 'bot.sqlite3')
+            config_path = os.path.join(d, 'run.py')
+            with open(config_path, 'wb') as f:
+                f.write(self.CONFIG)
+            self._seed(db)
+            with mock.patch.object(miner_api, 'DB', db), \
+                    mock.patch.object(miner_api, 'CONFIG', config_path):
+                result = miner_api.lists_put('alpha', {'list': 'black'})
+                self.assertEqual(result['list'], 'black')
+                self.assertEqual(miner_api.lists_get()['black'], ['alpha'])
+            with open(config_path, 'rb') as f:
+                self.assertNotIn(b"Streamer('alpha')", f.read())
+            self._assert_purged(db)
+
+    def test_blacklist_non_miner_channel_purges_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, 'bot.sqlite3')
+            config_path = os.path.join(d, 'run.py')
+            with open(config_path, 'wb') as f:
+                f.write(b"import twitch_miner\nfrom twitch_miner import Streamer\n"
+                        b"twitch_miner.mine([Streamer('beta')])\n")
+            self._seed(db)
+            with mock.patch.object(miner_api, 'DB', db), \
+                    mock.patch.object(miner_api, 'CONFIG', config_path):
+                miner_api.lists_put('alpha', {'list': 'black'})
+                lists = miner_api.lists_get()
+                self.assertEqual(lists['black'], ['alpha'])
+                self.assertEqual(lists['white'], ['beta'])
+            self._assert_purged(db)
+
+    def test_direct_miner_edit_purges_removed_channel(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, 'bot.sqlite3')
+            config_path = os.path.join(d, 'run.py')
+            with open(config_path, 'wb') as f:
+                f.write(self.CONFIG)
+            self._seed(db)
+            with mock.patch.object(miner_api, 'DB', db), \
+                    mock.patch.object(miner_api, 'CONFIG', config_path):
+                self.assertEqual(
+                    [x['login'] for x in miner_api.config()], ['alpha']
+                )
+                with open(config_path, 'wb') as f:
+                    f.write(b"import twitch_miner\nfrom twitch_miner import Streamer\n"
+                            b"twitch_miner.mine([])\n")
+                self.assertEqual(miner_api.config(), [])
+                self.assertEqual(miner_api.lists_get()['black'], ['alpha'])
+            self._assert_purged(db)
+
+
 if __name__ == '__main__':
     unittest.main()

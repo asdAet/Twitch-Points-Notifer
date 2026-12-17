@@ -509,7 +509,7 @@ def sync_miner_watchlist(old_login, in_miner, new_login=None):
     """
     old_login = login_value(old_login)
     new_login = login_value(new_login) if new_login is not None else old_login
-    with write_db() as (c, _storage):
+    with write_db() as (c, storage):
         list_table(c)
         c.execute("CREATE TABLE IF NOT EXISTS miner_config_state (login TEXT PRIMARY KEY COLLATE NOCASE)")
         if in_miner:
@@ -519,6 +519,7 @@ def sync_miner_watchlist(old_login, in_miner, new_login=None):
                     "ON CONFLICT(login) DO UPDATE SET list='black'", (old_login,)
                 )
                 c.execute("DELETE FROM miner_config_state WHERE login=?", (old_login,))
+                storage.purge_channel(c, old_login)
             c.execute(
                 "INSERT INTO watchlist_names(login,list) VALUES(?, 'white') "
                 "ON CONFLICT(login) DO UPDATE SET list='white'", (new_login,)
@@ -530,11 +531,12 @@ def sync_miner_watchlist(old_login, in_miner, new_login=None):
                 "ON CONFLICT(login) DO UPDATE SET list='black'", (old_login,)
             )
             c.execute("DELETE FROM miner_config_state WHERE login=?", (old_login,))
+            storage.purge_channel(c, old_login)
 
 def sync_miner_state(logins):
     """Reconcile direct edits to run.py with the canonical list table."""
     current={login_value(x) for x in logins}
-    with write_db() as (c, _storage):
+    with write_db() as (c, storage):
         list_table(c)
         c.execute("CREATE TABLE IF NOT EXISTS miner_config_state (login TEXT PRIMARY KEY COLLATE NOCASE)")
         previous={r['login'] for r in c.execute("SELECT login FROM miner_config_state")}
@@ -548,6 +550,7 @@ def sync_miner_state(logins):
                 "INSERT INTO watchlist_names(login,list) VALUES(?, 'black') "
                 "ON CONFLICT(login) DO UPDATE SET list='black'", (login,)
             )
+            storage.purge_channel(c, login)
         c.execute("DELETE FROM miner_config_state")
         c.executemany("INSERT INTO miner_config_state(login) VALUES(?)", ((x,) for x in sorted(current)))
 
@@ -632,7 +635,7 @@ def lists_put(name, payload):
     # used by POST/PATCH/DELETE, so there is still one source of truth.
     if value == 'black' and miner_contains(name):
         config('delete', name)
-    with write_db() as (c, _storage):
+    with write_db() as (c, storage):
         list_table(c)
         c.execute('CREATE TABLE IF NOT EXISTS watchlist_operations (id TEXT PRIMARY KEY, login TEXT NOT NULL, list TEXT NOT NULL)')
         if op:
@@ -641,6 +644,8 @@ def lists_put(name, payload):
                 if prior['login']!=name or prior['list']!=value: raise Problem(409,'operation_id reused')
                 return {'ok':True,'login':name,'list':payload['list'],'applied':False}
         c.execute("INSERT INTO watchlist_names(login,list) VALUES(?,?) ON CONFLICT(login) DO UPDATE SET list=excluded.list", (name,value))
+        if value == 'black':
+            storage.purge_channel(c, name)
         if op: c.execute('INSERT INTO watchlist_operations(id,login,list) VALUES(?,?,?)',(op,name,value))
     return {'ok': True, 'login': name, 'list': payload['list'], 'applied':True}
 
@@ -652,10 +657,12 @@ def lists_import(payload):
     white = [login_value(x) for x in white]; black = [login_value(x) for x in black]
     if len(set(white))!=len(white) or len(set(black))!=len(black) or set(white)&set(black):
         raise Problem(400,'Duplicate or overlapping names')
-    with write_db() as (c,_):
+    with write_db() as (c,storage):
         list_table(c)
         c.executemany('INSERT OR IGNORE INTO watchlist_names(login,list) VALUES(?,?)',
                       [(x,'white') for x in white]+[(x,'black') for x in black])
+        for name in black:
+            storage.purge_channel(c, name)
     return lists_get()
 
 def online_status():

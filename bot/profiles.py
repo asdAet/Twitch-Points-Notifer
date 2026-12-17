@@ -84,6 +84,7 @@ def _reconcile(c, data):
         c.execute("INSERT INTO watchlist_names(login,list) VALUES(?,'white') ON CONFLICT(login) DO UPDATE SET list='white'",(name,))
     for name in sorted(prev-current):
         c.execute("INSERT INTO watchlist_names(login,list) VALUES(?,'black') ON CONFLICT(login) DO UPDATE SET list='black'",(name,))
+        Storage.purge_channel(c,name)
     c.execute('DELETE FROM miner_config_state')
     c.executemany('INSERT INTO miner_config_state(login) VALUES(?)',((x,) for x in sorted(current)))
 
@@ -167,6 +168,8 @@ def _restore(c, snap):
         login=miner.login_value(item['login']); kind=item['list']
         if kind not in ('white','black','none'): raise ValueError('invalid list')
         c.execute('INSERT INTO watchlist_names(login,list) VALUES(?,?)',(login,kind))
+        if kind == 'black':
+            Storage.purge_channel(c, login)
     c.execute('DELETE FROM watchlist_white_order')
     for item in snap['lists']:
         if item['list']=='white':
