@@ -17,6 +17,7 @@ services:
       - ./data:/data
       - /var/run/docker.sock:/var/run/docker.sock
       # Код монтируется с хоста: обновление Python-кода = пересоздать контейнер, без пересборки образа.
+      - ./config.py:/app/config.py:ro
       - ./bot:/app/bot:ro
       - ./collector.py:/app/collector.py:ro
       - ./start.py:/app/start.py:ro

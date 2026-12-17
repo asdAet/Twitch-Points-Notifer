@@ -4,13 +4,14 @@ from datetime import date, timedelta
 os.umask(0o077)
 from bot.storage import Storage
 from bot.parser import parse, apply
+import config as cfg
 
-DB=os.environ.get('BOT_DB','/opt/twitch-log-bot/data/bot.sqlite3')
-MINER=os.environ.get('MINER_CONTAINER','miner')
+DB=os.environ.get('BOT_DB',cfg.BOT_DB)
+MINER=os.environ.get('MINER_CONTAINER',cfg.MINER_CONTAINER)
 try:
-    LOG_RETENTION_DAYS=max(0,int(os.environ.get('LOG_RETENTION_DAYS','7')))
+    LOG_RETENTION_DAYS=max(0,int(os.environ.get('LOG_RETENTION_DAYS',str(cfg.LOG_RETENTION_DAYS))))
 except ValueError:
-    LOG_RETENTION_DAYS=7
+    LOG_RETENTION_DAYS=cfg.LOG_RETENTION_DAYS
 # Читаем целые строки, без записи лога на диск хоста. Смена inode/усечение сбрасывают offset.
 REMOTE=r'''import sys,json,os,base64,re,stat,datetime
 logdir='/usr/src/app/logs'
@@ -63,7 +64,6 @@ with open(path,'rb') as f:
   'archive':bool(archives),
   'archive_entries':archives
  }))'''
-
 def stream_event(line):
     # Passive extraction from an existing successful miner query, never a Twitch request.
     if 'VideoPlayerStreamInfoOverlayChannel' not in line or 'Data: ' not in line or ', Status code: 200, Content: ' not in line:
@@ -151,7 +151,7 @@ def scan(db):
         return batch['eof']
     except (subprocess.SubprocessError,OSError,ValueError,KeyError,TypeError) as exc:
         with db.db() as c:
-            db.put(c,'online_source_ok','0'); db.put(c,'source_status','Ошибка чтения лога или Docker; проверьте miner и журнал службы'); db.put(c,'heartbeat',time.time())
+            db.put(c,'online_source_ok','0'); db.put(c,'source_status',cfg.SOURCE_READ_ERROR); db.put(c,'heartbeat',time.time())
             db.put(c,'last_check',time.strftime('%Y-%m-%d %H:%M:%S'))
             db.put(c,'scan_seq',int(db.get(c,'scan_seq','0'))+1)
         return True
@@ -212,19 +212,13 @@ def delete_archive(db):
             check=True,
         )
         outcome=json.loads(result.stdout)
-        message=(
-            f"Удалено архивов: {int(outcome['deleted'])}; "
-            f"пропущено: {int(outcome['skipped'])}."
-        )
-        if str(requested_by).startswith('Автоочистка:'):
-            message='Автоочистка: '+message
+        auto=str(requested_by).startswith(cfg.AUTO_CLEAN_PREFIX)
+        message=cfg.archives_deleted(outcome['deleted'], outcome['skipped'], auto)
     except (
         subprocess.SubprocessError,
         OSError,ValueError,TypeError,KeyError
     ):
-        message='Не удалось удалить архивы. Проверьте доступ к miner.'
-        if str(requested_by).startswith('Автоочистка:'):
-            message='Автоочистка: '+message
+        message=cfg.archives_delete_failed(str(requested_by).startswith(cfg.AUTO_CLEAN_PREFIX))
 
     with db.db() as c:
         db.put(c,'delete_requested','0')
@@ -278,7 +272,7 @@ def maybe_queue_auto_delete(db):
                 return
         db.put(c,'archive_delete_payload',json.dumps(old))
         db.put(c,'delete_requested','1')
-        db.put(c,'delete_result','Автоочистка: запрошено удаление старых архивов ('+str(len(old))+')')
+        db.put(c,'delete_result',cfg.AUTO_DELETE_REQUESTED.format(count=len(old)))
         db.put(c,'auto_delete_next_at',str(time.time()+1800))
 
 def main():
@@ -286,7 +280,7 @@ def main():
     while True:
         try:
             with db.db() as c:
-                interval=max(1,int(db.get(c,'interval','2'))); req=db.get(c,'refresh_request'); delete=db.get(c,'delete_requested','0')
+                interval=max(1,int(db.get(c,'interval',str(cfg.DEFAULT_INTERVAL_SECONDS)))); req=db.get(c,'refresh_request'); delete=db.get(c,'delete_requested','0')
             if delete == '1': delete_archive(db)
             now=time.monotonic()
             if now-last>=interval or req!=last_request:
@@ -295,6 +289,6 @@ def main():
                 else: maybe_queue_auto_delete(db)
             time.sleep(.5)
         except Exception:
-            print('Ошибка сборщика; повтор через 5 секунд',file=sys.stderr,flush=True)
+            print(cfg.COLLECTOR_ERROR_LOG,file=sys.stderr,flush=True)
             time.sleep(5)
 if __name__=='__main__': main()

@@ -324,7 +324,7 @@ class AuthOrderTests(unittest.TestCase):
         recover_mock = mock.Mock(side_effect=AssertionError('profiles.recover must not run before auth'))
         with mock.patch.object(profiles, 'lock', lock_mock), mock.patch.object(profiles, 'recover', recover_mock):
             miner_api.Handler.dispatch(fake)
-        self.assertEqual(fake.responded, [(401, {'error': 'Invalid API key'})])
+        self.assertEqual(fake.responded, [(401, {'error': 'Неверный API-ключ'})])
         lock_mock.assert_not_called()
         recover_mock.assert_not_called()
 
@@ -336,7 +336,7 @@ class AuthOrderTests(unittest.TestCase):
         recover_mock = mock.Mock(side_effect=AssertionError('profiles.recover must not run before auth'))
         with mock.patch.object(profiles, 'lock', lock_mock), mock.patch.object(profiles, 'recover', recover_mock):
             miner_api.Handler.dispatch(fake)
-        self.assertEqual(fake.responded, [(401, {'error': 'Invalid API key'})])
+        self.assertEqual(fake.responded, [(401, {'error': 'Неверный API-ключ'})])
         lock_mock.assert_not_called()
         recover_mock.assert_not_called()
 

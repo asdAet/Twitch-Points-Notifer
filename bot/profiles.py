@@ -9,6 +9,7 @@ import tempfile
 from contextlib import contextmanager
 
 import miner_api as miner
+import config as cfg
 from bot import profile_model as model
 from bot.storage import Storage
 
@@ -69,7 +70,7 @@ def recover():
             if current!=target: miner.write_inplace(f, current, target)
         _clear_journal()
     except Exception as e:
-        raise miner.Problem(503,'Профиль требует восстановления: '+type(e).__name__+'. Обновление остановлено.') from e
+        raise miner.Problem(503, cfg.PROFILE_RECOVERY_REQUIRED.format(error=type(e).__name__)) from e
 
 def _config_file():
     return open(miner.CONFIG,'r+b')
@@ -98,7 +99,7 @@ def _init(c,data):
         Storage.put(c,'channel_profile_date_migration_open','1')
     active=_active(c)
     if not c.execute('SELECT 1 FROM channel_profiles WHERE id=?',(active,)).fetchone():
-        raise miner.Problem(503,'Активный профиль не найден; изменения остановлены.')
+        raise miner.Problem(503, cfg.ACTIVE_PROFILE_NOT_FOUND)
     return active
 
 def active_id():
@@ -123,12 +124,12 @@ def dates_migration_open():
 
 def name_value(name):
     if not isinstance(name,str) or not name.strip() or len(name.strip())>80 or any(ord(ch)<32 for ch in name):
-        raise miner.Problem(400,'Название должно содержать от 1 до 80 символов без переносов строк.')
+        raise miner.Problem(400, cfg.PROFILE_NAME_INVALID.format(max=80))
     name=name.strip(); return name,name.casefold()
 
 def _open():
     try: return _config_file()
-    except OSError as e: raise miner.Problem(503,'Не удалось открыть run.py майнера.') from e
+    except OSError as e: raise miner.Problem(503, cfg.PROFILE_OPEN_MINER_FAILED) from e
 
 def list_profiles():
     recover()
@@ -142,22 +143,22 @@ def create(name):
     name,key=name_value(name); list_profiles()
     with miner.write_db() as (c,_):
         if c.execute('SELECT 1 FROM channel_profiles WHERE name_key=?',(key,)).fetchone():
-            raise miner.Problem(409,'Профиль с таким названием уже существует.')
+            raise miner.Problem(409, cfg.PROFILE_NAME_TAKEN)
         cur=c.execute('INSERT INTO channel_profiles(name,name_key,snapshot) VALUES(?,?,?)',(name,key,json.dumps(model.empty_snapshot(),ensure_ascii=False)))
         return {'id':cur.lastrowid,'name':name}
 
 def rename(pid,name):
     name,key=name_value(name); list_profiles()
     with miner.write_db() as (c,_):
-        if c.execute('SELECT 1 FROM channel_profiles WHERE name_key=? AND id<>?',(key,pid)).fetchone(): raise miner.Problem(409,'Профиль с таким названием уже существует.')
-        if not c.execute('UPDATE channel_profiles SET name=?,name_key=? WHERE id=?',(name,key,pid)).rowcount: raise miner.Problem(404,'Профиль не найден.')
+        if c.execute('SELECT 1 FROM channel_profiles WHERE name_key=? AND id<>?',(key,pid)).fetchone(): raise miner.Problem(409, cfg.PROFILE_NAME_TAKEN)
+        if not c.execute('UPDATE channel_profiles SET name=?,name_key=? WHERE id=?',(name,key,pid)).rowcount: raise miner.Problem(404, cfg.PROFILE_NOT_FOUND_ERROR)
     return {'ok':True}
 
 def delete(pid):
     list_profiles()
     with miner.write_db() as (c,_):
-        if pid==_active(c): raise miner.Problem(409,'Нельзя удалить активный профиль.')
-        if not c.execute('DELETE FROM channel_profiles WHERE id=?',(pid,)).rowcount: raise miner.Problem(404,'Профиль не найден.')
+        if pid==_active(c): raise miner.Problem(409, cfg.ACTIVE_PROFILE_DELETE_FORBIDDEN)
+        if not c.execute('DELETE FROM channel_profiles WHERE id=?',(pid,)).rowcount: raise miner.Problem(404, cfg.PROFILE_NOT_FOUND_ERROR)
     return {'ok':True}
 
 def _restore(c, snap):
@@ -211,7 +212,7 @@ def switch(pid):
             active=_init(c,old)
             if active==pid: return {'ok':True,'active':pid,'restart_required':False}
             row=c.execute('SELECT snapshot FROM channel_profiles WHERE id=?',(pid,)).fetchone()
-            if not row: raise miner.Problem(404,'Профиль не найден.')
+            if not row: raise miner.Problem(404, cfg.PROFILE_NOT_FOUND_ERROR)
             try:
                 snap=json.loads(row['snapshot'])
                 new=model.replace_miner_list(old,snap['miner_list_b64'],snap['miner_logins'])
@@ -222,14 +223,14 @@ def switch(pid):
                 Storage.put(c,'channel_profile_active',pid)
                 Storage.put(c,'channel_profile_date_migration_open','0')
                 f.seek(0)
-                if f.read()!=old: raise miner.Problem(409,'run.py изменился. Повторите переключение.')
+                if f.read()!=old: raise miner.Problem(409, cfg.PROFILE_CONFIG_CHANGED_RETRY)
                 _save_journal(old,new,active,pid)
                 try: miner.write_inplace(f, old, new)
                 except BaseException:
                     miner.write_inplace(f, old, old)
                     _clear_journal()
                     raise
-            except (ValueError,KeyError,TypeError) as e: raise miner.Problem(409,'Повреждён профиль. Переключение отменено.') from e
+            except (ValueError,KeyError,TypeError) as e: raise miner.Problem(409, cfg.PROFILE_CORRUPTED) from e
         # After transaction commit recovery knows to keep new contents.
         _clear_journal()
     return {'ok':True,'active':pid,'restart_required':True}

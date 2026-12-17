@@ -13,6 +13,7 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY config.py ./
 COPY bot ./bot
 COPY collector.py start.py ./
 COPY miner_api.py api_supervisor.py ./

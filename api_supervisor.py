@@ -5,6 +5,8 @@ import subprocess
 import sys
 import time
 
+import config as cfg
+
 os.umask(0o077)
 children=[]
 stopping=False
@@ -23,7 +25,7 @@ try:
     while not stopping and all(child.poll() is None for child in children):
         time.sleep(0.25)
     result=0 if stopping else 1
-    if not stopping: print('Bot or API stopped; restarting container.',flush=True)
+    if not stopping: print(cfg.SUPERVISOR_STOPPED,flush=True)
 finally:
     for child in children:
         if child.poll() is None: child.terminate()

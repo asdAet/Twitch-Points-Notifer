@@ -23,7 +23,7 @@
 - `/var/run/docker.sock` → `/var/run/docker.sock` (**docker.sock смонтирован**, см. остаточные риски);
 - `/root/twitch_farmer/run.py` → `/miner-config/run.py` (`MINER_CONFIG`, правка на месте, см. риски);
 - `./data` → `/data` (SQLite `BOT_DB`, база `/data/bot.sqlite3`, общий лок и журнал восстановления профилей);
-- `.env` через `env_file`; контейнер `read_only`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs: /tmp`, `pids_limit`.
+- `.env` через `env_file`; `./config.py` → `/app/config.py` (ro) — настройки и тексты; контейнер `read_only`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs: /tmp`, `pids_limit`.
 
 Общее состояние — **SQLite в режиме WAL**. `BOT_DB` задаётся явно (`compose.yaml`: `BOT_DB=/data/bot.sqlite3`).
 Данные бота, `.env` и `data/` не попадают в Docker image (`.dockerignore`, `.gitignore`). Никому не передавайте

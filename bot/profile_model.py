@@ -2,6 +2,7 @@
 import base64
 import binascii
 import miner_api as miner
+import config as cfg
 
 MODES = ('retention', 'aggregate_shortage', 'online_only')
 

@@ -5,6 +5,8 @@ import subprocess
 import sys
 import time
 
+import config as cfg
+
 children = []
 
 
@@ -27,7 +29,7 @@ try:
         time.sleep(1)
 
     print(
-        "Один из процессов завершился. Перезапуск контейнера.",
+        cfg.STARTER_PROCESS_EXITED,
         flush=True,
     )
     sys.exit(1)

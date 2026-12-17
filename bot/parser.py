@@ -2,6 +2,8 @@
 import ast, json, re
 from datetime import datetime
 
+import config as cfg
+
 STAMP = re.compile(r'^(\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})')
 LOGIN = re.compile(r'^[a-zA-Z0-9_]{1,25}$')
 

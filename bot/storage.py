@@ -4,6 +4,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import config as cfg
+
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, login TEXT NOT NULL COLLATE NOCASE, balance INTEGER, balance_at TEXT, rewards_at TEXT, alerts INTEGER NOT NULL DEFAULT 1);
@@ -14,10 +16,7 @@ CREATE INDEX IF NOT EXISTS rewards_channel ON rewards(channel_id,present);
 CREATE TABLE IF NOT EXISTS channel_online (login TEXT PRIMARY KEY COLLATE NOCASE, state TEXT NOT NULL, observed_at TEXT, collected_at REAL);
 '''
 AGGREGATE_REWARD_ID = '__aggregate__'
-REWARD_NOTIFY_KEYS = {
-    'reward_availability_global': 'availability',
-    'reward_price_global': 'price',
-}
+REWARD_NOTIFY_KEYS = {'reward_availability_global': 'availability', 'reward_price_global': 'price'}
 
 class Storage:
     def __init__(self, path):
@@ -96,8 +95,12 @@ class Storage:
         try:
             now = time.time()
             heartbeat = float(Storage.get(c, 'heartbeat', '0'))
-            interval = int(Storage.get(c, 'interval', '2'))
-            if not 0 <= now - heartbeat < max(60, 2 * interval + 30):
+            interval = int(Storage.get(c, 'interval', str(cfg.DEFAULT_INTERVAL_SECONDS)))
+            stale_after = max(
+                60,
+                2 * interval + 30
+            )
+            if not 0 <= now - heartbeat < stale_after:
                 return False
         except (ValueError, OverflowError):
             return False
@@ -122,13 +125,7 @@ class Storage:
 
     @staticmethod
     def _reward_phrase(state):
-        return {
-            'available': 'доступна для покупки',
-            'disabled': 'выключена стримером',
-            'paused': 'на паузе',
-            'out_of_stock': 'нет в наличии',
-            'missing': 'пропала',
-        }[state]
+        return cfg.reward_phrase(state)
 
     @staticmethod
     def _reward_state(row):
@@ -167,8 +164,8 @@ class Storage:
     @staticmethod
     def process_reward_events(c):
         """Detect net availability/price changes for tracked rewards once caught up."""
-        availability_on = Storage.get(c, 'reward_availability_global', 'yes') == 'yes'
-        price_on = Storage.get(c, 'reward_price_global', 'yes') == 'yes'
+        availability_on = Storage.get(c, 'reward_availability_global', cfg.DEFAULT_REWARD_AVAILABILITY_GLOBAL) == 'yes'
+        price_on = Storage.get(c, 'reward_price_global', cfg.DEFAULT_REWARD_PRICE_GLOBAL) == 'yes'
         rows = c.execute('''
             SELECT w.channel_id,w.reward_id,w.watch_token,
                    w.state_initialized,w.state_present,w.state_enabled,
@@ -259,69 +256,29 @@ class Storage:
             if not login or not w['alerts']:
                 continue
 
-            title = cur_title if cur_present else (old_title or cur_title or 'награда')
+            title = cur_title if cur_present else (old_title or cur_title or cfg.REWARD_TITLE_FALLBACK)
             cost = cur_cost if cur_present else old_cost
-            cost_text = f" — {cost:,} баллов" if isinstance(cost, int) else ''
 
             if old_present != cur_present:
                 if not cur_present:
                     if availability_on:
-                        enqueue(
-                            w, 'availability',
-                            f"❌ {login}\nНаграда пропала: {title}{cost_text}"
-                        )
+                        enqueue(w, 'availability', cfg.reward_disappeared(login, title, cost))
                 elif availability_on:
-                    if cur_avail == 'available':
-                        enqueue(
-                            w, 'availability',
-                            f"🎁 {login}\nНаграда снова появилась: {title}{cost_text}\n"
-                            "Доступна для покупки."
-                        )
-                    else:
-                        enqueue(
-                            w, 'availability',
-                            f"🎁 {login}\nНаграда снова появилась: {title}{cost_text}\n"
-                            f"Сейчас {Storage._reward_phrase(cur_avail)}."
-                        )
+                    enqueue(w, 'availability', cfg.reward_reappeared(login, title, cost, cur_avail))
             elif cur_present and old_avail != cur_avail and availability_on:
                 if cur_avail == 'available':
-                    enqueue(
-                        w, 'availability',
-                        f"✅ {login}\nНаграда снова доступна для покупки: {title}{cost_text}"
-                    )
+                    enqueue(w, 'availability', cfg.reward_available_again(login, title, cost))
                 elif old_avail == 'available':
-                    icon = '⏸' if cur_avail == 'paused' else '⛔'
-                    enqueue(
-                        w, 'availability',
-                        f"{icon} {login}\nНаграда перестала быть доступной для покупки: "
-                        f"{title}{cost_text}\nПричина: {Storage._reward_phrase(cur_avail)}."
-                    )
+                    enqueue(w, 'availability', cfg.reward_unavailable_again(old_avail, login, title, cost, cur_avail))
                 else:
-                    enqueue(
-                        w, 'availability',
-                        f"ℹ️ {login}\nСтатус награды изменился: {title}{cost_text}\n"
-                        f"{Storage._reward_phrase(old_avail)} → "
-                        f"{Storage._reward_phrase(cur_avail)}"
-                    )
+                    enqueue(w, 'availability', cfg.reward_status_changed(login, title, cost, old_avail, cur_avail))
 
             if (
                 price_on and old_present and cur_present and
                 old_cost is not None and cur_cost is not None and
                 old_cost != cur_cost
             ):
-                diff = cur_cost - old_cost
-                arrow = f"{old_cost:,} → {cur_cost:,} баллов"
-                if diff > 0:
-                    message = (
-                        f"📈 {login}\nЦена награды выросла: {title}\n"
-                        f"{arrow} (+{diff:,})"
-                    )
-                else:
-                    message = (
-                        f"📉 {login}\nЦена награды снизилась: {title}\n"
-                        f"{arrow} (−{abs(diff):,})"
-                    )
-                enqueue(w, 'price', message)
+                enqueue(w, 'price', cfg.reward_price_changed(login, title, old_cost, cur_cost))
 
     @staticmethod
     def evaluate(c, channel_id):
@@ -347,15 +304,7 @@ class Storage:
                 balance >= sum(r['cost'] for r in eligible)
             )
             if ready and not all(r['fired'] for r in rows):
-                message = (
-                    f"🔔 {rows[0]['login']}\n"
-                    "Все выбранные награды доступны:\n" +
-                    "\n".join(
-                        f"• {r['title']} — {r['cost']:,} баллов"
-                        for r in rows
-                    ) +
-                    f"\nБаланс: {balance:,} баллов"
-                )
+                message = cfg.reward_ready_aggregate(rows[0]['login'], rows, balance)
                 c.execute(
                     "INSERT INTO outbox(channel_id,reward_id,message,watch_token,event_token,kind) "
                     "VALUES(?,?,?,?,lower(hex(randomblob(16))),'ready')",
@@ -380,7 +329,7 @@ class Storage:
                    not r['paused'] and r['in_stock'] and r['balance'] is not None and
                    r['cost'] is not None and r['balance']>=r['cost'])
             if ready and not r['fired']:
-                message=f"🔔 {r['login']}\n{r['title']} — {r['cost']:,} баллов\nБаланс: {r['balance']:,} баллов"
+                message=cfg.reward_ready_single(r['login'], r['title'], r['cost'], r['balance'])
                 c.execute(
                     "INSERT INTO outbox(channel_id,reward_id,message,watch_token,event_token,kind) "
                     "VALUES(?,?,?,?,lower(hex(randomblob(16))),'ready')",
@@ -393,32 +342,32 @@ class Storage:
 
     @staticmethod
     def retention(c, channel_id):
-        mode = Storage.get(c, 'retention:' + channel_id, 'inherit')
+        mode = Storage.get(c, 'retention:' + channel_id, cfg.DEFAULT_CHANNEL_MODE)
         if mode not in ('no', 'yes', 'inherit'):
             mode = 'inherit'
         effective = (
-            Storage.get(c, 'retention_global', 'no')
+            Storage.get(c, 'retention_global', cfg.DEFAULT_RETENTION_GLOBAL)
             if mode == 'inherit' else mode
         )
         return mode, effective == 'yes'
 
     @staticmethod
     def aggregate(c, channel_id):
-        mode = Storage.get(c, 'aggregate_shortage:' + channel_id, 'inherit')
+        mode = Storage.get(c, 'aggregate_shortage:' + channel_id, cfg.DEFAULT_CHANNEL_MODE)
         if mode not in ('no', 'yes', 'inherit'):
             mode = 'inherit'
         effective = (
-            Storage.get(c, 'aggregate_shortage_global', 'no')
+            Storage.get(c, 'aggregate_shortage_global', cfg.DEFAULT_AGGREGATE_SHORTAGE_GLOBAL)
             if mode == 'inherit' else mode
         )
         return mode, effective == 'yes'
 
     @staticmethod
     def online_only(c, channel_id):
-        mode = Storage.get(c, 'online_only:' + channel_id, 'inherit')
+        mode = Storage.get(c, 'online_only:' + channel_id, cfg.DEFAULT_CHANNEL_MODE)
         if mode not in ('no', 'yes', 'inherit'):
             mode = 'inherit'
-        effective = Storage.get(c, 'online_only_global', 'no') if mode == 'inherit' else mode
+        effective = Storage.get(c, 'online_only_global', cfg.DEFAULT_ONLINE_ONLY_GLOBAL) if mode == 'inherit' else mode
         return mode, effective == 'yes'
 
     @staticmethod
