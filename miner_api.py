@@ -296,12 +296,12 @@ def snapshots(login=None):
             for row in ch:
                 v=dict(row); v['alerts']=bool(v['alerts'])
                 v['rewards']=[dict(r) for r in c.execute('''SELECT r.id,r.title,r.cost,r.enabled,r.present,
-                    (w.reward_id IS NOT NULL) AS tracked,w.fired FROM rewards r
+                    r.paused,r.in_stock,(w.reward_id IS NOT NULL) AS tracked,w.fired FROM rewards r
                     LEFT JOIN watches w ON w.channel_id=r.channel_id AND w.reward_id=r.id
                     WHERE r.channel_id=? AND (r.present=1 OR w.reward_id IS NOT NULL)
                     ORDER BY r.title COLLATE NOCASE''',(row['id'],))]
                 for r in v['rewards']:
-                    for k in ('enabled','present','tracked'): r[k]=bool(r[k])
+                    for k in ('enabled','present','paused','in_stock','tracked'): r[k]=bool(r[k])
                     r['fired']=bool(r['fired']) if r['fired'] is not None else None
                 v['shortage']=Storage.shortage(c,row['id'],row['balance'],row['alerts'])
                 result.append(v)

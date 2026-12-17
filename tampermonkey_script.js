@@ -713,7 +713,7 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
 .miner-dot .ic{width:10px;height:10px;stroke-width:3}
 .ic-only{display:inline-flex;vertical-align:middle;margin-left:4px}
 .ic-only .ic{width:14px;height:14px}
-.rw-on{color:var(--success)}.rw-off{color:#8a8a93}.rw-missing{color:#f0b06a}
+.rw-on{color:var(--success)}.rw-off{color:#8a8a93}.rw-missing{color:#f0b06a}.rw-unavailable{margin-left:8px;color:#8a8a93;opacity:.6;font-size:11px;white-space:nowrap}
 .local-retention .ic{width:14px;height:14px}
 .api-shortage .ic{width:14px;height:14px;color:var(--success)}
 .local-retention{justify-self:center;padding:0 4px;color:var(--text-muted);font-size:11px;white-space:nowrap}
@@ -1782,7 +1782,7 @@ example_channel`,
                 !shownRewards.length?el('p',{className:'api-alert-empty'},'Нет наград с текущими фильтрами.'):
                 el('div',{className:'api-rewards'},...shownRewards.map(r=>el('label',{className:'api-reward',key:r.id},
                   el('input',{type:'checkbox',checked:r.tracked,disabled:busy||(!r.present&&!r.tracked),onChange:e=>mutate('PUT','/v1/watches/'+encodeURIComponent(current.login)+'/'+encodeURIComponent(r.id),{enabled:e.target.checked}),'aria-label':'Отслеживать награду '+r.title}),
-                  el('span',null,r.title,' · ',Number(r.cost).toLocaleString('ru-RU'),r.enabled?'':' · выключена',r.present?'':' · отсутствует')))))));
+                  el('span',null,r.title,' · ',Number(r.cost).toLocaleString('ru-RU'),(r.enabled&&!r.paused&&r.in_stock!==false)?null:el('span',{className:'rw-unavailable'},'не доступно'),r.present?'':' · отсутствует')))))));
         }
         const shownRewards=snap?snap.rewards.filter(r=>(r.present||r.tracked)&&(!hideDefaults||!isDefaultReward(r))).sort((a,b)=>{const x=a.cost==null?NaN:Number(a.cost),y=b.cost==null?NaN:Number(b.cost);return (Number.isFinite(y)?y:-Infinity)-(Number.isFinite(x)?x:-Infinity)}):[];
         return el('div',{className:'api-tab'},top,msg,
