@@ -15,6 +15,7 @@
 - `.env` (`BOT_TOKEN`, `TELEGRAM_USER_ID`, `MINER_API_KEY`) and `data/` are gitignored/Docker-ignored. `exemple.env` is a local untracked copy of `.env.example` and is gitignored. Never commit or print them; miner logs may contain secrets.
 
 ## Checks
-- Python sources: `python3 -m py_compile miner_api.py collector.py api_supervisor.py start.py bot/main.py bot/parser.py bot/profile_model.py bot/profiles.py bot/storage.py`; userscript: `node --check tampermonkey_script.js`.
+- Python sources: `python3 -m py_compile miner_api.py collector.py api_supervisor.py start.py bot/main.py bot/parser.py bot/profile_model.py bot/profiles.py bot/storage.py`; userscript: `node --check tampermonkey_script.js twh_libs.js`.
+- `tampermonkey_script.js` — только код приложения; библиотеки (React/Radix) лежат в `twh_libs.js` и грузятся через `@require` с jsDelivr (публичный репозиторий `asdAet/twitch-notifer-libs`). При изменении состава библиотек обновляйте оба файла и публичный репозиторий.
 - Image checks: `docker compose config -q`, then `docker compose run --rm --no-deps -T --entrypoint python twitch-points-bot -m py_compile miner_api.py collector.py api_supervisor.py start.py bot/main.py bot/parser.py bot/profile_model.py bot/profiles.py bot/storage.py`.
 - Post-deploy smoke checks (`/v1/lists`, `/v1/channels` with key from `.env`) are in README; reuse them instead of inventing a new probe.
