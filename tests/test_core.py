@@ -599,5 +599,301 @@ class ProfileNameValueTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.status, 400)
 
 
+class RewardTrackingTests(unittest.TestCase):
+    """Availability and price change tracking for watched rewards."""
+
+    def _storage(self, d, alerts=1):
+        from bot.storage import Storage
+        st = Storage(os.path.join(d, 'bot.sqlite3'))
+        with st.db() as c:
+            c.execute(
+                'INSERT INTO channels(id,login,balance,alerts) VALUES(?,?,?,?)',
+                ('1', 'alpha', 500, alerts)
+            )
+            c.execute(
+                "INSERT INTO rewards(channel_id,id,title,cost,enabled,present,paused,in_stock) "
+                "VALUES('1','r','Reward',100,1,1,0,1)"
+            )
+            c.execute(
+                "INSERT INTO watches(channel_id,reward_id,watch_token) VALUES('1','r','tok')"
+            )
+            Storage.init_watch_state(c, '1', 'r')
+        return st
+
+    def _events(self, st):
+        with st.db() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT kind,message FROM outbox ORDER BY id"
+            )]
+
+    def _clear_events(self, st):
+        with st.db() as c:
+            c.execute('DELETE FROM outbox')
+
+    def test_price_change_directions_and_global_toggle(self):
+        from bot.storage import Storage
+        with tempfile.TemporaryDirectory() as d:
+            st = self._storage(d)
+            with st.db() as c:
+                c.execute("UPDATE rewards SET cost=150 WHERE id='r'")
+                Storage.process_reward_events(c)
+            events = self._events(st)
+            self.assertEqual([e['kind'] for e in events], ['price'])
+            self.assertIn('выросла', events[0]['message'])
+            self.assertIn('+50', events[0]['message'])
+            self._clear_events(st)
+
+            with st.db() as c:
+                c.execute("UPDATE rewards SET cost=90 WHERE id='r'")
+                Storage.process_reward_events(c)
+            events = self._events(st)
+            self.assertEqual([e['kind'] for e in events], ['price'])
+            self.assertIn('снизилась', events[0]['message'])
+            self.assertIn('−60', events[0]['message'])
+            self._clear_events(st)
+
+            with st.db() as c:
+                Storage.set_reward_notify_global(c, 'reward_price_global', 'no')
+                c.execute("UPDATE rewards SET cost=120 WHERE id='r'")
+                Storage.process_reward_events(c)
+            self.assertEqual(self._events(st), [])
+
+            with st.db() as c:
+                c.execute("UPDATE rewards SET cost=130 WHERE id='r'")
+                Storage.process_reward_events(c)
+            self.assertEqual(self._events(st), [])
+            with st.db() as c:
+                Storage.set_reward_notify_global(c, 'reward_price_global', 'yes')
+                c.execute("UPDATE rewards SET cost=140 WHERE id='r'")
+                Storage.process_reward_events(c)
+            events = self._events(st)
+            self.assertEqual([e['kind'] for e in events], ['price'])
+            self.assertIn('130 → 140', events[0]['message'])
+
+    def test_availability_transitions(self):
+        from bot.storage import Storage
+        with tempfile.TemporaryDirectory() as d:
+            st = self._storage(d)
+            steps = [
+                ("UPDATE rewards SET enabled=0 WHERE id='r'",
+                 'перестала быть доступной', 'выключена стримером'),
+                ("UPDATE rewards SET enabled=1 WHERE id='r'",
+                 'снова доступна для покупки', None),
+                ("UPDATE rewards SET paused=1 WHERE id='r'",
+                 'перестала быть доступной', 'на паузе'),
+                ("UPDATE rewards SET paused=0,in_stock=0 WHERE id='r'",
+                 'нет в наличии', None),
+                ("UPDATE rewards SET in_stock=1 WHERE id='r'",
+                 'снова доступна для покупки', None),
+                ("UPDATE rewards SET present=0 WHERE id='r'",
+                 'Награда пропала', None),
+                ("UPDATE rewards SET present=1 WHERE id='r'",
+                 'снова появилась', 'Доступна для покупки'),
+            ]
+            for sql, expected, extra in steps:
+                with self.subTest(sql=sql):
+                    with st.db() as c:
+                        c.execute(sql)
+                        Storage.process_reward_events(c)
+                    events = self._events(st)
+                    self.assertEqual(len(events), 1, events)
+                    self.assertEqual(events[0]['kind'], 'availability')
+                    self.assertIn(expected, events[0]['message'])
+                    if extra:
+                        self.assertIn(extra, events[0]['message'])
+                    self._clear_events(st)
+
+    def test_alerts_and_global_toggle_keep_baseline_valid(self):
+        from bot.storage import Storage
+        with tempfile.TemporaryDirectory() as d:
+            st = self._storage(d, alerts=0)
+            with st.db() as c:
+                c.execute("UPDATE rewards SET cost=200,enabled=0 WHERE id='r'")
+                Storage.process_reward_events(c)
+            self.assertEqual(self._events(st), [])
+
+            with st.db() as c:
+                c.execute("UPDATE channels SET alerts=1 WHERE id='1'")
+                Storage.process_reward_events(c)
+            self.assertEqual(self._events(st), [])
+
+            with st.db() as c:
+                Storage.set_reward_notify_global(c, 'reward_availability_global', 'no')
+                c.execute("UPDATE rewards SET present=0 WHERE id='r'")
+                Storage.process_reward_events(c)
+            self.assertEqual(self._events(st), [])
+
+            with st.db() as c:
+                Storage.set_reward_notify_global(c, 'reward_availability_global', 'yes')
+                Storage.process_reward_events(c)
+            self.assertEqual(self._events(st), [])
+
+            with st.db() as c:
+                c.execute("UPDATE rewards SET present=1 WHERE id='r'")
+                Storage.process_reward_events(c)
+            events = self._events(st)
+            self.assertEqual([e['kind'] for e in events], ['availability'])
+            self.assertIn('Сейчас выключена стримером.', events[0]['message'])
+
+    def test_uninitialized_watch_baseline_is_silent(self):
+        from bot.storage import Storage
+        with tempfile.TemporaryDirectory() as d:
+            st = self._storage(d)
+            with st.db() as c:
+                c.execute("DELETE FROM watches")
+                c.execute(
+                    "INSERT INTO watches(channel_id,reward_id,watch_token) "
+                    "VALUES('1','r','fresh')"
+                )
+                c.execute("UPDATE rewards SET cost=250 WHERE id='r'")
+                Storage.process_reward_events(c)
+            self.assertEqual(self._events(st), [])
+            with st.db() as c:
+                row = c.execute(
+                    "SELECT state_initialized,state_cost FROM watches WHERE reward_id='r'"
+                ).fetchone()
+                self.assertEqual(tuple(row), (1, 250))
+
+    def test_events_survive_ready_evaluate_and_delivery_keeps_watch(self):
+        from bot.storage import Storage
+        with tempfile.TemporaryDirectory() as d:
+            st = self._storage(d)
+            with st.db() as c:
+                c.execute("UPDATE rewards SET enabled=0 WHERE id='r'")
+                Storage.process_reward_events(c)
+                c.execute("UPDATE watches SET fired=1 WHERE reward_id='r'")
+                c.execute(
+                    "INSERT INTO outbox(channel_id,reward_id,message,event_token,kind) "
+                    "VALUES('1','r','ready','readytok','ready')"
+                )
+                Storage.evaluate(c, '1')
+                kinds = [r[0] for r in c.execute(
+                    'SELECT kind FROM outbox ORDER BY id'
+                ).fetchall()]
+                self.assertEqual(kinds, ['availability'])
+                item = c.execute(
+                    "SELECT * FROM outbox WHERE kind='availability'"
+                ).fetchone()
+                Storage.delivered(c, item)
+                self.assertEqual(
+                    c.execute("SELECT count(*) FROM watches WHERE reward_id='r'").fetchone()[0],
+                    1
+                )
+                self.assertEqual(
+                    c.execute('SELECT count(*) FROM outbox').fetchone()[0], 0
+                )
+
+    def test_api_settings_include_reward_notification_toggles(self):
+        with tempfile.TemporaryDirectory() as d:
+            local = os.path.join(d, 'bot.sqlite3')
+            self._storage(d)
+            with mock.patch.object(miner_api, 'DB', local):
+                defaults = miner_api.settings()
+                self.assertEqual(defaults['reward_availability_global'], 'yes')
+                self.assertEqual(defaults['reward_price_global'], 'yes')
+                updated = miner_api.settings({
+                    'reward_availability_global': 'no',
+                    'reward_price_global': 'no',
+                })
+                self.assertEqual(updated['reward_availability_global'], 'no')
+                self.assertEqual(updated['reward_price_global'], 'no')
+                with self.assertRaises(miner_api.Problem):
+                    miner_api.settings({'reward_price_global': 'maybe'})
+
+    def test_paused_or_out_of_stock_rewards_are_not_ready_or_shortage(self):
+        from bot.storage import Storage
+        with tempfile.TemporaryDirectory() as d:
+            st = self._storage(d)
+            with st.db() as c:
+                c.execute("UPDATE rewards SET paused=1 WHERE id='r'")
+                Storage.evaluate(c, '1')
+                self.assertEqual(c.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
+                self.assertEqual(
+                    c.execute("SELECT fired FROM watches WHERE reward_id='r'").fetchone()[0],
+                    0
+                )
+                self.assertIsNone(Storage.shortage(c, '1', 500))
+
+                c.execute("UPDATE rewards SET paused=0,in_stock=0 WHERE id='r'")
+                Storage.evaluate(c, '1')
+                self.assertEqual(c.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
+                self.assertIsNone(Storage.shortage(c, '1', 500))
+
+                c.execute("UPDATE rewards SET in_stock=1 WHERE id='r'")
+                Storage.evaluate(c, '1')
+                self.assertEqual(
+                    [r[0] for r in c.execute('SELECT kind FROM outbox')], ['ready']
+                )
+
+    def test_aggregate_reset_preserves_event_notifications(self):
+        from bot.storage import Storage
+        with tempfile.TemporaryDirectory() as d:
+            st = self._storage(d)
+            with st.db() as c:
+                c.execute("UPDATE rewards SET enabled=0 WHERE id='r'")
+                Storage.process_reward_events(c)
+                c.execute("UPDATE watches SET fired=1 WHERE reward_id='r'")
+                c.execute(
+                    "INSERT INTO outbox(channel_id,reward_id,message,event_token,kind) "
+                    "VALUES('1','r','ready','readytok','ready')"
+                )
+                Storage.reevaluate_channel(c, '1', reset=True)
+                self.assertEqual(
+                    [r[0] for r in c.execute('SELECT kind FROM outbox ORDER BY id')],
+                    ['availability']
+                )
+                self.assertEqual(
+                    c.execute("SELECT fired FROM watches WHERE reward_id='r'").fetchone()[0],
+                    0
+                )
+
+    def test_api_disabling_channel_alerts_clears_pending_events(self):
+        from bot.storage import Storage
+        with tempfile.TemporaryDirectory() as d:
+            local = os.path.join(d, 'bot.sqlite3')
+            st = self._storage(d)
+            with st.db() as c:
+                c.execute("UPDATE rewards SET enabled=0 WHERE id='r'")
+                Storage.process_reward_events(c)
+            self.assertEqual(len(self._events(st)), 1)
+            with mock.patch.object(miner_api, 'DB', local):
+                result = miner_api.channel_options('alpha', {'alerts': False})
+            self.assertFalse(result['alerts'])
+            self.assertEqual(self._events(st), [])
+
+    def test_parser_persists_optional_paused_and_stock(self):
+        from bot import parser
+        with tempfile.TemporaryDirectory() as d:
+            st = self._storage(d)
+            req = "{'operationName': 'ChannelPointsContext', 'variables': {'channelLogin': 'alpha'}}"
+            resp = json.dumps({'data': {'community': {'channel': {
+                'id': '1',
+                'self': {'communityPoints': {'balance': 500}},
+                'communityPointsSettings': {
+                    'customRewards': [
+                        {'id': 'r', 'title': 'Reward', 'cost': 100,
+                         'isEnabled': True, 'isPaused': True, 'isInStock': False,
+                         'pricingType': 'POINTS'},
+                    ],
+                    'automaticRewards': [],
+                },
+            }}}})
+            line = f"01/12/26 10:00:00 ChannelPointsContext Data: {req}, Status code: 200, Content: {resp}"
+            event = parser.parse(line)
+            self.assertEqual(
+                event[4],
+                [('r', 'Reward', 100, 1, 1, 0)]
+            )
+            with st.db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                parser.apply(c, event)
+            with st.db() as c:
+                row = c.execute(
+                    'SELECT paused,in_stock FROM rewards WHERE channel_id=? AND id=?',
+                    ('1', 'r')
+                ).fetchone()
+                self.assertEqual(tuple(row), (1, 0))
+
+
 if __name__ == '__main__':
     unittest.main()

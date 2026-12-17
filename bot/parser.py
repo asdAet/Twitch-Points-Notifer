@@ -29,7 +29,18 @@ def parse(line):
                 if cost is None: cost=x.get('defaultCost')
                 enabled=x.get('isEnabled')
                 if rid is None or not isinstance(title,str) or not title or type(cost) is not int or not 0 <= cost <= 9223372036854775807 or type(enabled) is not bool or str(rid) in seen: return None
-                seen.add(str(rid)); rewards.append((str(rid),title[:500],cost,int(enabled)))
+                seen.add(str(rid))
+                # Optional Twitch fields for custom rewards: absent means
+                # "not paused / in stock" so older payloads stay compatible.
+                has_stock=('isPaused' in x or 'isInStock' in x)
+                if has_stock:
+                    paused=x.get('isPaused',False); in_stock=x.get('isInStock',True)
+                    if paused is None: paused=False
+                    if in_stock is None: in_stock=True
+                    if type(paused) is not bool or type(in_stock) is not bool: return None
+                    rewards.append((str(rid),title[:500],cost,int(enabled),int(paused),int(in_stock)))
+                else:
+                    rewards.append((str(rid),title[:500],cost,int(enabled)))
             return ('snapshot',str(cid),login.lower(),balance,rewards,stamp)
         if 'Received: ' in line and 'community-points-user-v1.' in line:
             outer=json.loads(line.split('Received: ',1)[1]); inner=json.loads(outer['data']['message'])
@@ -54,8 +65,9 @@ def apply(c, event):
                 c.execute('UPDATE channels SET balance=?,balance_at=? WHERE id=?',(balance,stamp,cid))
         if old is None or not old['rewards_at'] or not stamp or stamp>=old['rewards_at']:
             c.execute('UPDATE rewards SET present=0 WHERE channel_id=?',(cid,))
-            c.executemany('''INSERT INTO rewards(channel_id,id,title,cost,enabled,present) VALUES(?,?,?,?,?,1)
-                 ON CONFLICT(channel_id,id) DO UPDATE SET title=excluded.title,cost=excluded.cost,enabled=excluded.enabled,present=1''',[(cid,*r) for r in rewards])
+            c.executemany('''INSERT INTO rewards(channel_id,id,title,cost,enabled,present,paused,in_stock) VALUES(?,?,?,?,?,1,?,?)
+                 ON CONFLICT(channel_id,id) DO UPDATE SET title=excluded.title,cost=excluded.cost,enabled=excluded.enabled,paused=excluded.paused,in_stock=excluded.in_stock,present=1''',
+                 [(cid,r[0],r[1],r[2],r[3],r[4] if len(r)>4 else 0,r[5] if len(r)>5 else 1) for r in rewards])
             c.execute('UPDATE channels SET rewards_at=? WHERE id=?',(stamp,cid))
     else:
         n,stamp=rest

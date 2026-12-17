@@ -196,6 +196,7 @@ def _restore(c, snap):
         for rid in entry['watches']:
             if not isinstance(rid,str) or not rid or len(rid)>200: raise ValueError('invalid reward id')
             c.execute('INSERT INTO watches(channel_id,reward_id,fired,watch_token) VALUES(?,?,0,lower(hex(randomblob(16))))',(channel_id,rid))
+            Storage.init_watch_state(c,channel_id,rid)
     # Re-evaluate against live data; log-derived data was never copied into profiles.
     for entry in snap['channels']: Storage.evaluate(c,entry['id'])
 

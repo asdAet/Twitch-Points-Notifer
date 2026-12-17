@@ -1695,6 +1695,8 @@ example_channel`,
             globalSelect('Сохранять уведомления после отправки','retention_global'),
             globalSelect('Суммировать нехватку для всех выбранных наград','aggregate_shortage_global'),
             globalSelect('Повторное уведомление','online_only_global'),
+            globalSelect('Уведомлять о доступности наград','reward_availability_global'),
+            globalSelect('Уведомлять об изменении цены наград','reward_price_global'),
             globalSelect('Скрыть стандартные награды в боте','hide_default_rewards'),
             el('p',{className:'hint'},'Это общие значения. В настройках каждого канала можно выбрать общее значение или своё. При неизвестном статусе онлайна уведомление ожидает подтверждения.'));
         }

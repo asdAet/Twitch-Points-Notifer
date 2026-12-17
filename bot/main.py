@@ -245,16 +245,22 @@ def render(view):
             aggregate_global = db.get(c, 'aggregate_shortage_global', 'no') == 'yes'
             online_only = db.get(c, 'online_only_global', 'no') == 'yes'
             hide_default_rewards = db.get(c, 'hide_default_rewards', 'no') == 'yes'
+            availability_global = db.get(c, 'reward_availability_global', 'yes') == 'yes'
+            price_global = db.get(c, 'reward_price_global', 'yes') == 'yes'
             text=(
                 f"⚙️ Общие настройки\nЧастота чтения лога: {db.get(c,'interval','2')} сек.\n"
                 f"💾 Сохранять: {'вкл.' if retention_global else 'выкл.'}\n"
                 f"🧮 Суммировать: {'вкл.' if aggregate_global else 'выкл.'}\n"
                 f"🟢 Только онлайн: {'вкл.' if online_only else 'выкл.'}\n"
-                f"🙈 Стандартные награды: {'скрыты' if hide_default_rewards else 'показаны'}\n\n"
+                f"🙈 Стандартные награды: {'скрыты' if hide_default_rewards else 'показаны'}\n"
+                f"📦 Доступность наград: {'вкл.' if availability_global else 'выкл.'}\n"
+                f"💰 Изменение цены: {'вкл.' if price_global else 'выкл.'}\n\n"
                 "💾 После уведомления оставлять награду в отслеживании.\n"
                 "🧮 Вкл.: ждать баллы на все выбранные награды; выкл.: достаточно самой дешёвой.\n"
                 "🟢 Только онлайн: дополнительно ждать подтверждённого онлайна канала.\n"
                 "🙈 Скрыть встроенные награды в списке.\n"
+                "📦 Уведомлять, если выбранная награда появилась или пропала, а также стала доступна или недоступна для покупки.\n"
+                "💰 Уведомлять, если цена выбранной награды выросла или снизилась.\n"
                 "Для каждого канала можно выбрать общие настройки или свои."
             )
             rows = [
@@ -263,6 +269,8 @@ def render(view):
                 [B('🧮 Суммировать нехватку', callback_data='aggregateglobal', style='success' if aggregate_global else 'danger')],
                 [B('🟢 Уведомлять только онлайн', callback_data='onlineonlyglobal', style='success' if online_only else 'danger')],
                 [B('🙈 Скрыть стандартные награды', callback_data='hidedefault', style='success' if hide_default_rewards else 'danger')],
+                [B('📦 Доступность наград', callback_data='availglobal', style='success' if availability_global else 'danger')],
+                [B('💰 Изменение цены', callback_data='priceglobal', style='success' if price_global else 'danger')],
                 [B('Диагностика', callback_data='diagnostics')],
             ]
             if db.get(c,'archive_present')=='1': rows.append([B('Удалить архивы логов',callback_data='deleteconfirm')])
@@ -502,6 +510,15 @@ async def callback(update,ctx):
             await show(update, 'settings')
             return
 
+        if op in ('availglobal', 'priceglobal'):
+            key = 'reward_availability_global' if op == 'availglobal' else 'reward_price_global'
+            with db.db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                value = 'no' if db.get(c, key, 'yes') == 'yes' else 'yes'
+                db.set_reward_notify_global(c, key, value)
+            await show(update, 'settings')
+            return
+
         if op in ('retainchannel', 'aggregatechannel'):
             await show(update, f'chsettings:{parts[1]}', 'Выберите общее значение или настройку канала.')
             return
@@ -548,6 +565,7 @@ async def callback(update,ctx):
                     if not r['present']:
                         await show(update,f"rewards:{r['chrow']}:{p}",'Награда отсутствует.'); return
                     c.execute("INSERT INTO watches(channel_id,reward_id,watch_token) VALUES(?,?,lower(hex(randomblob(16))))",(r['channel_id'],r['id']))
+                    db.init_watch_state(c,r['channel_id'],r['id'])
                     db.reevaluate_channel(c,r['channel_id'],reset=db.aggregate(c,r['channel_id'])[1])
                 view=f"rewards:{r['chrow']}:{p}"
             await show(update,view); return

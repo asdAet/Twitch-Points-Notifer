@@ -342,6 +342,7 @@ def watches_update(name,reward_id,enabled):
             if not reward or not reward['present']: raise Problem(404,'Reward missing from latest snapshot')
             if not selected:
                 c.execute("INSERT INTO watches(channel_id,reward_id,watch_token) VALUES(?,?,lower(hex(randomblob(16))))",(cid,reward_id))
+                storage.init_watch_state(c,cid,reward_id)
                 storage.reevaluate_channel(c,cid,reset=storage.aggregate(c,cid)[1])
         else:
             c.execute('DELETE FROM watches WHERE channel_id=? AND reward_id=?',(cid,reward_id))
@@ -370,6 +371,7 @@ def channel_options(name,payload=None):
                     raise Problem(400,key+' must be no, yes or inherit')
             if 'alerts' in payload:
                 c.execute('UPDATE channels SET alerts=? WHERE id=?',(int(payload['alerts']),cid))
+                if not payload['alerts']: c.execute('DELETE FROM outbox WHERE channel_id=?',(cid,))
                 storage.evaluate(c,cid)
             for key in ('retention','aggregate_shortage','online_only'):
                 if key in payload: storage.set_channel_mode(c,cid,key,payload[key])
@@ -385,7 +387,7 @@ def channel_options(name,payload=None):
 def settings(payload=None):
     with write_db() as (c,storage):
         if payload is not None:
-            allowed={'interval','retention_global','aggregate_shortage_global','hide_default_rewards','online_only_global'}
+            allowed={'interval','retention_global','aggregate_shortage_global','hide_default_rewards','online_only_global','reward_availability_global','reward_price_global'}
             if not isinstance(payload,dict) or not payload or set(payload)-allowed:
                 raise Problem(400,'Invalid settings')
             if 'interval' in payload and (type(payload['interval']) is not int or not 1<=payload['interval']<=999999999):
@@ -397,12 +399,19 @@ def settings(payload=None):
                 storage.put(c,'interval',payload['interval']); storage.put(c,'refresh_request',time.time_ns())
             for key in ('retention_global','aggregate_shortage_global','online_only_global'):
                 if key in payload: storage.set_global_mode(c,key,payload[key])
+            for key in ('reward_availability_global','reward_price_global'):
+                if key in payload: storage.set_reward_notify_global(c,key,payload[key])
             if 'hide_default_rewards' in payload: storage.put(c,'hide_default_rewards',payload['hide_default_rewards'])
+        def flag(key, default):
+            value=storage.get(c,key,default)
+            return value if value in ('yes','no') else default
         return {'interval':safe_int(storage.get(c,'interval','2'),2),
                 'retention_global':storage.get(c,'retention_global','no'),
                 'aggregate_shortage_global':storage.get(c,'aggregate_shortage_global','no'),
                 'hide_default_rewards':storage.get(c,'hide_default_rewards','no'),
-                'online_only_global':storage.get(c,'online_only_global','no')}
+                'online_only_global':storage.get(c,'online_only_global','no'),
+                'reward_availability_global':flag('reward_availability_global','yes'),
+                'reward_price_global':flag('reward_price_global','yes')}
 
 def refresh():
     with write_db() as (c,storage):

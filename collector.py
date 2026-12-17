@@ -139,6 +139,7 @@ def scan(db):
             db.put(c,'source_status','ok'); db.put(c,'heartbeat',time.time())
             # Evaluate only once the current backlog is caught up: never alert for stale history.
             if batch['eof']:
+                db.process_reward_events(c)
                 for row in c.execute('SELECT DISTINCT channel_id FROM watches').fetchall(): db.evaluate(c,row[0])
             db.put(c,'source_id',batch['id']); db.put(c,'source_offset',batch['offset']); db.put(c,'caught_up',int(batch['eof'])); db.put(c,'total_events',int(db.get(c,'total_events','0'))+len(events))
             db.put(c,'archive_present',int(batch['archive'])); db.put(c,'archive_entries',json.dumps(batch.get('archive_entries',[]))); db.put(c,'source_status','ok'); db.put(c,'heartbeat',time.time()); db.put(c,'last_check',time.strftime('%Y-%m-%d %H:%M:%S'))
