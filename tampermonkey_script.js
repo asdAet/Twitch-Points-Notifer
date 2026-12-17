@@ -13567,10 +13567,13 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
 .retain-all{min-height:30px;padding:3px 8px;font-size:12px}
 
 /* List identity / actions */
-.list-identity{min-width:0;display:flex;flex-direction:column;overflow-wrap:anywhere}
+.list-identity{min-width:0;display:flex;flex-direction:row;align-items:center;gap:6px;overflow-wrap:anywhere}
 .miner-dot{display:inline-flex;align-items:center;justify-content:center;flex:none;width:10px;height:10px;border-radius:50%;font-size:9px;font-weight:700;line-height:1}
 .miner-dot.present{background:var(--success)}.miner-dot.absent{background:#6a6a73}.miner-dot.unknown{border:1px solid #8a8a93;color:var(--text-muted);background:transparent}
 .miner-dot:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+.not-mining{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:#f2c94c;box-shadow:0 0 0 1px rgba(0,0,0,.35)}
+.list-identity .not-mining{margin-left:0}
+.api-entry .not-mining{margin-left:6px;vertical-align:middle}
 .list-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}
 .transfer{font-size:12px;color:var(--text-muted);background:transparent;border:0;border-radius:6px;padding:6px;min-height:30px;min-width:30px}
 .transfer:hover:not(:disabled){background:var(--surface-hover);color:var(--text)}
@@ -13901,7 +13904,7 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
           className: "row",
           key: Vt,
           "data-pinned": qo() === Vt.toLowerCase() || undefined
-        }, g.default.createElement("div", {className:"list-identity"}, g.default.createElement("span", null, Vt)), g.default.createElement("div",{className:"list-actions"},b === "white" && g.default.createElement(apiIntegration.MinerAction,{login:Vt}),b === "white" && g.default.createElement("span",{className:"miner-dot " + (apiIntegration.minerStatus(Vt)==="В майнере" ? "present" : apiIntegration.minerStatus(Vt)==="Не в майнере" ? "absent" : "unknown"),role:"img",tabIndex:0,title:apiIntegration.minerStatus(Vt),"aria-label":apiIntegration.minerStatus(Vt)},apiIntegration.minerStatus(Vt)==="Майнер: нет данных" ? twhIT("q","?") : null),g.default.createElement("button", {className:"transfer",type:"button",disabled:!v,"aria-label":(b === "white" ? "В blacklist " : "В whitelist ")+Vt,title:b === "white" ? "В blacklist" : "В whitelist",onClick:()=>{let result=M([Vt], b === "white" ? "black" : "white"); U(result.failed ? "Не удалось перенести: " + Vt : "Перенесён: " + Vt)}}, twhIT(b === "white" ? "ban" : "shield", b === "white" ? "В blacklist" : "В whitelist")), g.default.createElement("button", {
+        }, g.default.createElement("div", {className:"list-identity"}, g.default.createElement("span", null, Vt), apiIntegration.notMining(Vt) && g.default.createElement("span",{className:"not-mining",role:"img",title:"Канал не майнится","aria-label":"Не майнится"})), g.default.createElement("div",{className:"list-actions"},b === "white" && g.default.createElement(apiIntegration.MinerAction,{login:Vt}),b === "white" && g.default.createElement("span",{className:"miner-dot " + (apiIntegration.minerStatus(Vt)==="В майнере" ? "present" : apiIntegration.minerStatus(Vt)==="Не в майнере" ? "absent" : "unknown"),role:"img",tabIndex:0,title:apiIntegration.minerStatus(Vt),"aria-label":apiIntegration.minerStatus(Vt)},apiIntegration.minerStatus(Vt)==="Майнер: нет данных" ? twhIT("q","?") : null),g.default.createElement("button", {className:"transfer",type:"button",disabled:!v,"aria-label":(b === "white" ? "В blacklist " : "В whitelist ")+Vt,title:b === "white" ? "В blacklist" : "В whitelist",onClick:()=>{let result=M([Vt], b === "white" ? "black" : "white"); U(result.failed ? "Не удалось перенести: " + Vt : "Перенесён: " + Vt)}}, twhIT(b === "white" ? "ban" : "shield", b === "white" ? "В blacklist" : "В whitelist")), g.default.createElement("button", {
           className: "delete",
           disabled: !v,
           "aria-label": "Удалить " + Vt,
@@ -14270,6 +14273,40 @@ example_channel`,
       const API_CONFIG='twh.api.config.v1', API_QUEUE='twh.api.queue.v1', API_SEED='twh.api.seed.v1';
       let apiCache={}, apiSelections={}, retentionCache={}, syncBusy=false, syncMessage='', minerNames=null, minerError='', minerSequence=0;
       let activeProfile=GM_getValue('twh.profile.active.v1',null);
+      const RESTART_PENDING_KEY='twh.miner.restart-pending.v1';
+      function pendingProfileId(){return activeProfile===null||activeProfile===undefined?null:String(activeProfile)}
+      function restartPendingState(){
+        try{
+          const raw=GM_getValue(RESTART_PENDING_KEY,null),cfg=getApiConfig();
+          if(!raw||typeof raw!=='object'||raw.url!==cfg.url||raw.profile!==pendingProfileId()||raw.required!==true)return {required:false,logins:[]};
+          const logins=Array.isArray(raw.logins)?raw.logins.filter(x=>typeof x==='string').map(x=>x.toLowerCase()):[];
+          return {required:true,logins:[...new Set(logins)]};
+        }catch(e){return {required:false,logins:[]}}
+      }
+      function saveRestartPending(state){
+        try{GM_setValue(RESTART_PENDING_KEY,{url:getApiConfig().url,profile:pendingProfileId(),required:state.required===true,logins:state.logins,at:Date.now()});}catch(e){}
+        ll();h();
+      }
+      function markRestartRequired(logins){
+        const cur=restartPendingState();
+        const add=(logins||[]).map(x=>String(x).toLowerCase()).filter(x=>/^[a-z0-9_]{1,25}$/.test(x));
+        saveRestartPending({required:true,logins:[...new Set([...cur.logins,...add])]});
+      }
+      function removeRestartPendingLogin(login){
+        const cur=restartPendingState(),name=String(login||'').toLowerCase();
+        if(!cur.required||!cur.logins.includes(name))return;
+        saveRestartPending({required:true,logins:cur.logins.filter(x=>x!==name)});
+      }
+      function clearRestartPending(){
+        const cur=restartPendingState();
+        if(!cur.required)return;
+        try{GM_deleteValue(RESTART_PENDING_KEY);}catch(e){}
+        ll();h();
+      }
+      function notMining(login){
+        const cur=restartPendingState();
+        return cur.required&&cur.logins.includes(String(login||'').toLowerCase());
+      }
       function getApiConfig(){ return GM_getValue(API_CONFIG,{url:'',key:''}) || {url:'',key:''}; }
       // Arbitrary HTTPS API servers are supported, but Twitch origins are forbidden so the API key is never sent to Twitch.
       function isForbiddenApiHost(url){
@@ -14297,6 +14334,10 @@ example_channel`,
         const id=++minerSequence;
         try { const data=await apiRequest('GET','/v1/channels'); if(!Array.isArray(data.channels))throw Error('Неожиданный формат каналов API'); const names=new Set(); for(const c of data.channels){if(typeof c.login!=='string')throw Error('Некорректный канал API');names.add(c.login.toLowerCase());} if(id===minerSequence){minerNames=names;minerError='';ll();h();} }
         catch(e){if(id===minerSequence){minerNames=null;minerError='Не удалось получить список майнера: '+e.message;ll();h();}}
+        const pending=restartPendingState();
+        if(id===minerSequence&&pending.required&&pending.logins.length){
+          try { const online=await apiRequest('GET','/v1/online'); const active=new Set((Array.isArray(online.channels)?online.channels:[]).map(c=>String(c.login||'').toLowerCase())); const left=pending.logins.filter(x=>!active.has(x)); if(left.length!==pending.logins.length){ if(left.length)saveRestartPending({required:true,logins:left}); else clearRestartPending(); } } catch(e){}
+        }
       }
       const OP_PREFIX='twh.api.op.v2.';
       function pendingOps(){
@@ -14369,7 +14410,7 @@ example_channel`,
       setTimeout(()=>{syncLists().catch(()=>{});},1000);
       const el=g.default.createElement;
       const btn=(label,action,disabled=false,icon)=>el('button',{className:'secondary',onClick:action,disabled},icon?twhIL(icon,label):label);
-      const listBtn=(label,active,action)=>{const isPinned=qo()===label.toLowerCase();return el('button',{className:'api-entry',type:'button','aria-pressed':!!active,'data-pinned':isPinned||undefined,onClick:action},el('span',null,label),active&&el('span',{'aria-hidden':true},twhIT('check','✓')));};
+      const listBtn=(label,active,action)=>{const isPinned=qo()===label.toLowerCase();return el('button',{className:'api-entry',type:'button','aria-pressed':!!active,'data-pinned':isPinned||undefined,onClick:action},el('span',null,label,apiIntegration.notMining(label)&&el('span',{className:'not-mining',role:'img',title:'Канал не майнится','aria-label':'Не майнится'})),active&&el('span',{'aria-hidden':true},twhIT('check','✓')));};
       const toggle=(label,checked,onChange,disabled=false,icon)=>el('label',{title:icon?label:undefined,style:{display:'flex',alignItems:'center',gap:'8px',margin:'8px 0'}},el('input',{type:'checkbox','aria-label':icon?label:undefined,checked:!!checked,disabled,onChange:e=>onChange(e.target.checked),style:{height:'auto'}}),icon?twhIT(icon,label):label);
       const iconToggle=(label,checked,onChange,iconName,iconNameOff,disabled=false)=>el('button',{type:'button',className:'api-icon-toggle','aria-label':label,'aria-pressed':!!checked,title:label,disabled,onClick:()=>onChange(!checked)},twhIcon(checked?(iconNameOff||iconName):iconName));
       function MinerAction({login}) {
@@ -14386,8 +14427,11 @@ example_channel`,
             await refreshMiner();
             if(minerNames===null)throw Error(minerError||'Нет данных майнера');
             if(minerNames.has(login.toLowerCase())!==armed)throw Error('Канал уже изменился. Проверьте состояние и повторите.');
-            if(armed) await apiRequest('DELETE','/v1/channels/'+encodeURIComponent(login));
-            else await apiRequest('POST','/v1/channels',{login,make_predictions:false,follow_raid:true,claim_drops:true,watch_streak:true});
+            let result;
+            if(armed) result=await apiRequest('DELETE','/v1/channels/'+encodeURIComponent(login));
+            else result=await apiRequest('POST','/v1/channels',{login,make_predictions:false,follow_raid:true,claim_drops:true,watch_streak:true});
+            if(result&&result.restart_required){ if(armed)removeRestartPendingLogin(login); else markRestartRequired([login]); }
+            delete apiCache.channels; delete apiCache.miner; delete apiCache.alerts;
             await refreshMiner();
             // The backend updates the canonical list with the miner change.
             await syncLists();
@@ -14403,7 +14447,7 @@ example_channel`,
         (0,g.useEffect)(()=>{load()},[]);
         async function act(method,path,body){
           setBusy(true);setError('');setNote('');
-          try{const result=await apiRequest(method,path,body); if(result.active!==undefined){activeProfile=result.active;GM_setValue('twh.profile.active.v1',activeProfile);apiCache={};apiSelections={};retentionCache={};window.dispatchEvent(new Event('twh-profile-changed'));await syncLists();await refreshMiner();setNote(result.restart_required?'Профиль включён. Перезапустите майнер вручную.':'Профиль уже активен.');} else setNote('Сохранено.');await load();return true;}catch(e){setError(e.message);return false}finally{setBusy(false)}
+          try{const result=await apiRequest(method,path,body); if(result.active!==undefined){activeProfile=result.active;GM_setValue('twh.profile.active.v1',activeProfile);apiCache={};apiSelections={};retentionCache={};window.dispatchEvent(new Event('twh-profile-changed'));await syncLists();await refreshMiner();if(result.restart_required)markRestartRequired(minerNames?[...minerNames]:[]);else clearRestartPending();setNote(result.restart_required?'Профиль включён. Перезапустите майнер вручную.':'Профиль уже активен.');} else setNote('Сохранено.');await load();return true;}catch(e){setError(e.message);return false}finally{setBusy(false)}
         }
         async function create(e){e.preventDefault();const n=name.trim();if(!n){setError('Введите название профиля.');return;}if(await act('POST','/v1/profiles',{name:n}))setName('');}
         const activate=async p=>{if(p.id===data.active)return;await syncLists();if(pendingOps().some(op=>op.profile===activeProfile)){setError('Сначала синхронизируйте ожидающие изменения текущего профиля.');return;}await act('POST','/v1/profiles/'+p.id+'/activate',{});};
@@ -14432,7 +14476,7 @@ example_channel`,
             else if(tab==='general') result={settings:await apiRequest('GET','/v1/settings')};
             else if(tab==='diagnostics') result={diagnostics:await apiRequest('GET','/v1/diagnostics')};
             else {
-              const chosen=selected; const [snap,config,online,options]=await Promise.all([apiRequest('GET','/v1/snapshots'),apiRequest('GET','/v1/channels'),apiRequest('GET','/v1/online'),tab==='alerts'&&chosen?apiRequest('GET','/v1/channels/'+encodeURIComponent(chosen)+'/notifications'):Promise.resolve(null)]);
+              const chosen=selected; const [snap,config,online,options]=await Promise.all([apiRequest('GET','/v1/snapshots'),apiRequest('GET','/v1/channels'),apiRequest('GET','/v1/online'),tab==='alerts'&&chosen?apiRequest('GET','/v1/channels/'+encodeURIComponent(chosen)+'/notifications').catch(()=>null):Promise.resolve(null)]);
               result={snap,config,online}; if(options&&id===seq.current&&selectedRef.current===chosen) safe(()=>setChannelOptions({...options,__login:chosen}));
             }
             if(id!==seq.current)return;
@@ -14460,13 +14504,13 @@ example_channel`,
         (0,g.useEffect)(()=>{
           if(tab!=='alerts'||!selected){setChannelOptions(null);return;}
           let alive=true;const version=optionVersions.current[selected]||0;setChannelOptions(null);
-          apiRequest('GET','/v1/channels/'+encodeURIComponent(selected)+'/notifications').then(x=>{if(alive&&version===(optionVersions.current[selected]||0)){setChannelOptions({...x,__login:selected});}}).catch(e=>{if(alive)setError(e.message)});
+          apiRequest('GET','/v1/channels/'+encodeURIComponent(selected)+'/notifications').then(x=>{if(alive&&version===(optionVersions.current[selected]||0)){setChannelOptions({...x,__login:selected});}}).catch(e=>{if(alive&&!/^API 404\b/.test(e.message||''))setError(e.message)});
           return ()=>{alive=false};
         },[tab,selected]);
         async function mutate(method,path,body,confirmText){
           if(confirmText&&!window.confirm(confirmText)) return false;
           seq.current++;setBusy(true);setError('');setNotice('');
-          try{const result=await apiRequest(method,path,body); if(tab==='miner'){await refreshMiner();await syncLists();} await load();safe(()=>setNotice(tab==='miner'?'':result.restart_required?'Сохранено. Для применения перезапустите майнер.':result.status==='requested'?'Чтение лога запрошено.':''));return true;} catch(e){safe(()=>setError(e.message));safe(()=>setBusy(false));return false;}
+          try{const result=await apiRequest(method,path,body); if(path==='/v1/miner/restart')clearRestartPending(); else if(result&&result.restart_required){ if(method==='DELETE'&&path.startsWith('/v1/channels/'))removeRestartPendingLogin(decodeURIComponent(path.slice('/v1/channels/'.length))); else if((method==='POST'||method==='PATCH')&&/^\/v1\/channels(\/|$)/.test(path)&&body&&body.login){ if(method==='PATCH'){const old=decodeURIComponent(path.slice('/v1/channels/'.length)); if(old!==body.login)removeRestartPendingLogin(old);} markRestartRequired([body.login]); } else markRestartRequired([]); } if(tab==='miner'){await refreshMiner();await syncLists();} await load();safe(()=>setNotice(tab==='miner'?(path==='/v1/miner/restart'?'Майнер перезапущен.':'Сохранено. Для применения перезапустите майнер.'):result.restart_required?'Сохранено. Для применения перезапустите майнер.':result.status==='requested'?'Чтение лога запрошено.':''));return true;} catch(e){safe(()=>setError(e.message));safe(()=>setBusy(false));return false;}
         }
         function saveConfig(){
           try{const u=new URL(cfg.url);if(!/^https?:$/.test(u.protocol)||u.username||u.password||u.search||u.hash||!cfg.key)throw Error('Введите корректный адрес и ключ');
@@ -14520,7 +14564,7 @@ example_channel`,
         const states=new Map(cache.online.channels.map(x=>[x.login.toLowerCase(),x.state]));
         const remaining=snapshot=>snapshot && Number.isFinite(snapshot.shortage) ? snapshot.shortage : null;
         const cur=qo();
-        const items=cache.config.channels.map(c=>{const snap=byLogin.get(c.login.toLowerCase());return {login:c.login,snapshot:snap,state:states.get(c.login.toLowerCase())||'unknown',remaining:tab==='alerts'?remaining(snap):null,isPinned:cur===c.login.toLowerCase()}}).filter(c=>c.login.toLowerCase().includes(query.toLowerCase())).filter(c=>!onlyOnline||c.state==='online');
+        const items=cache.config.channels.map(c=>{const snap=byLogin.get(c.login.toLowerCase());return {login:c.login,snapshot:snap,state:states.get(c.login.toLowerCase())||'unknown',remaining:tab==='alerts'?remaining(snap):null,isPinned:cur===c.login.toLowerCase(),notMining:apiIntegration.notMining(c.login)}}).filter(c=>c.login.toLowerCase().includes(query.toLowerCase())).filter(c=>!onlyOnline||c.state==='online');
         items.sort((a,b)=>(b.isPinned-a.isPinned)||(tab==='alerts'?((a.remaining===null)-(b.remaining===null)||(a.remaining??0)-(b.remaining??0)):0)||a.login.localeCompare(b.login));
         const current=items.find(c=>c.login===selected);const snap=current?.snapshot;
         const isDefaultReward=r=>{if(!snap||snap.id==null||typeof r.id!=='string')return false;const prefix=String(snap.id)+':';return r.id.startsWith(prefix)&&/^[A-Z][A-Z0-9_]*$/.test(r.id.slice(prefix.length));};
@@ -14562,7 +14606,7 @@ example_channel`,
                   const balance=c.snapshot?.balance==null?'—':Number(c.snapshot.balance).toLocaleString('ru-RU');
                   return el('div',{key:c.login,className:'api-channel-row alerts-row','data-selected':active,'data-pinned':isPinned||undefined,onClick:()=>setSelected(c.login)},
                     el('span',{className:'api-channel-name'},el('span',{className:'api-online-dot'+(c.state==='online'?' online':''),title:state,'aria-hidden':true}),
-                      el('a',{href:'https://www.twitch.tv/'+encodeURIComponent(c.login),target:'_blank',rel:'noopener noreferrer',title:'Открыть канал: '+state,'aria-label':c.login+' — открыть канал, '+state,onClick:e=>e.stopPropagation()},c.login)),
+                      el('a',{href:'https://www.twitch.tv/'+encodeURIComponent(c.login),target:'_blank',rel:'noopener noreferrer',title:'Открыть канал: '+state,'aria-label':c.login+' — открыть канал, '+state,onClick:e=>e.stopPropagation()},c.login),c.notMining&&el('span',{className:'not-mining',role:'img',title:'Канал не майнится','aria-label':'Не майнится'})),
                     el('span',{className:'api-row-right'},el('button',{type:'button',className:'api-row-select','aria-label':'Выбрать канал '+c.login,'aria-pressed':active,title:'Баланс: '+balance,onClick:e=>{e.stopPropagation();setSelected(c.login)}},balance),
                       el('span',{className:'api-shortage'+(c.remaining!==null&&c.remaining>0?' missing':''),title:c.remaining===null?'Нет данных о выбранных наградах':c.remaining===0?'Баллов хватает':'Не хватает баллов'},c.remaining===null?'—':c.remaining===0?'✓':'−'+c.remaining.toLocaleString('ru-RU'))));
                 }):el('p',{className:'api-alert-empty'},'Каналы не найдены.'))),
@@ -14590,7 +14634,7 @@ example_channel`,
                 const active=selected===c.login, state=c.state==='online'?'онлайн':c.state==='offline'?'офлайн':'нет данных об онлайне';
                 const balance=c.snapshot?.balance==null?'—':Number(c.snapshot.balance).toLocaleString('ru-RU');
                 return el('div',{key:c.login,className:'api-channel-row alerts-row','data-selected':active,'data-pinned':c.isPinned||undefined,onClick:()=>setSelected(c.login)},
-                  el('span',{className:'api-channel-name'},el('span',{className:'api-online-dot'+(c.state==='online'?' online':''),title:state,'aria-hidden':true}),el('a',{href:'https://www.twitch.tv/'+encodeURIComponent(c.login),target:'_blank',rel:'noopener noreferrer',title:'Открыть канал: '+state,'aria-label':c.login+' — открыть канал, '+state,onClick:e=>e.stopPropagation()},c.login)),
+                  el('span',{className:'api-channel-name'},el('span',{className:'api-online-dot'+(c.state==='online'?' online':''),title:state,'aria-hidden':true}),el('a',{href:'https://www.twitch.tv/'+encodeURIComponent(c.login),target:'_blank',rel:'noopener noreferrer',title:'Открыть канал: '+state,'aria-label':c.login+' — открыть канал, '+state,onClick:e=>e.stopPropagation()},c.login),c.notMining&&el('span',{className:'not-mining',role:'img',title:'Канал не майнится','aria-label':'Не майнится'})),
                   el('span',{className:'api-row-right'},el('button',{type:'button',className:'api-row-select','aria-label':'Выбрать канал '+c.login,'aria-pressed':active,title:'Баланс: '+balance,onClick:e=>{e.stopPropagation();setSelected(c.login)}},balance)));
               }):el('p',{className:'api-alert-empty'},'Каналы не найдены.'))),
             el('section',{className:'api-panel-card','aria-label':'Награды канала'},
@@ -14613,7 +14657,7 @@ function sortedWhite(names){
         const rank=name=>pendingOrder.has(name)?0:order.has(name)?1:2;
         return names.sort((a,b)=>{const ar=rank(a),br=rank(b); if(ar!==br)return ar-br; if(ar===0)return pendingOrder.get(a)-pendingOrder.get(b); if(ar===1)return order.get(a)-order.get(b); const x=local.get(a),y=local.get(b);return (y?.time||0)-(x?.time||0)||(y?.sequence||0)-(x?.sequence||0)||a.localeCompare(b)});
       }
-return {enqueueList,ApiPanel,ProfilesPanel,MinerAction,sortedWhite, syncNow:syncLists, refreshMiner, minerCount:names=>minerNames===null?null:names.filter(name=>minerNames.has(name.toLowerCase())).length, minerStatus:login=>minerNames===null?'Майнер: нет данных':minerNames.has(login.toLowerCase())?'В майнере':'Не в майнере', minerError:()=>minerError, listError:()=>syncMessage.startsWith('Не удалось')||syncMessage.startsWith('Настройте')?syncMessage:''};
+return {enqueueList,ApiPanel,ProfilesPanel,MinerAction,sortedWhite, syncNow:syncLists, refreshMiner, minerCount:names=>minerNames===null?null:names.filter(name=>minerNames.has(name.toLowerCase())).length, minerStatus:login=>minerNames===null?'Майнер: нет данных':minerNames.has(login.toLowerCase())?'В майнере':'Не в майнере', minerError:()=>minerError, listError:()=>syncMessage.startsWith('Не удалось')||syncMessage.startsWith('Настройте')?syncMessage:'', notMining};
 })();
       function q1() {
         let [b, E] = (0, g.useState)(0), [_, z] = (0, g.useState)(!1), [D, H] = (0, g.useState)("main"), [J, ot] = (0, g.useState)(""), [L, _t] = (0, g.useState)(!1), [zt, Q] = (0, g.useState)(0), mt = G1(_);
