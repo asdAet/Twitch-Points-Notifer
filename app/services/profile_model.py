@@ -1,8 +1,8 @@
 """Capture channel settings without storing log data or global configuration."""
 import base64
 import binascii
-import miner_api as miner
-import config as cfg
+from app.services import miner
+from app import config as cfg
 
 MODES = ('retention', 'aggregate_shortage', 'online_only')
 

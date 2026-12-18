@@ -1,15 +1,14 @@
-"""Stdlib-only tests for core miner_api helpers.
+"""Stdlib-only tests for core miner helpers.
 
-Sets a 32+ char dummy MINER_API_KEY before importing miner_api.
-Does not import bot.main.
+Sets a 32+ char dummy MINER_API_KEY before importing miner.
+Does not import the Telegram runtime.
 """
 import base64
-import hashlib
 import json
 import os
 import re
 
-# Must happen before importing miner_api (KEY is validated at import).
+# Must happen before importing miner (KEY is validated at import).
 os.environ['MINER_API_KEY'] = 'x' * 32
 
 import subprocess
@@ -18,18 +17,19 @@ import time
 import unittest
 from unittest import mock
 
-import miner_api
+from app.services import miner
+from app.interfaces.http import server as http_server
 
 
 class LoginValueTests(unittest.TestCase):
     def test_login_value(self):
         # valid name is lowercased
-        self.assertEqual(miner_api.login_value('Foo_Bar'), 'foo_bar')
+        self.assertEqual(miner.login_value('Foo_Bar'), 'foo_bar')
         # empty, bad char, 26 chars, non-string -> Problem
         for bad in ('', 'a-b', 'x' * 26, None, 123, 'a b', 'a.b'):
             with self.subTest(bad=bad):
-                with self.assertRaises(miner_api.Problem):
-                    miner_api.login_value(bad)
+                with self.assertRaises(miner.Problem):
+                    miner.login_value(bad)
 
 
 class ParseModifyTests(unittest.TestCase):
@@ -45,23 +45,23 @@ class ParseModifyTests(unittest.TestCase):
         data = self.SAMPLE
 
         # baseline parses
-        _, _, items = miner_api.parse_config(data)
+        _, _, items = miner.parse_config(data)
         self.assertEqual([i['login'] for i in items], ['alpha', 'beta'])
 
         # add one
-        added = miner_api.modify(data, 'add', payload={'login': 'gamma'})
-        _, _, items = miner_api.parse_config(added)
+        added = miner.modify(data, 'add', payload={'login': 'gamma'})
+        _, _, items = miner.parse_config(added)
         self.assertEqual(sorted(i['login'] for i in items), ['alpha', 'beta', 'gamma'])
         self.assertEqual(len(items), 3)
 
         # delete one
-        deleted = miner_api.modify(data, 'delete', 'alpha')
-        _, _, items = miner_api.parse_config(deleted)
+        deleted = miner.modify(data, 'delete', 'alpha')
+        _, _, items = miner.parse_config(deleted)
         self.assertEqual([i['login'] for i in items], ['beta'])
 
         # edit flips setting
-        edited = miner_api.modify(data, 'edit', 'beta', {'make_predictions': True})
-        _, _, items = miner_api.parse_config(edited)
+        edited = miner.modify(data, 'edit', 'beta', {'make_predictions': True})
+        _, _, items = miner.parse_config(edited)
         beta = next(i for i in items if i['login'] == 'beta')
         self.assertTrue(beta['settings']['make_predictions'])
 
@@ -75,8 +75,8 @@ class ParseModifyTests(unittest.TestCase):
             b"twitch_miner.mine([Streamer(make_name())])\n"
         )
         original = bytes(data)
-        with self.assertRaises(miner_api.Problem) as ctx:
-            miner_api.modify(data, 'add', payload={'login': 'gamma'})
+        with self.assertRaises(miner.Problem) as ctx:
+            miner.modify(data, 'add', payload={'login': 'gamma'})
         self.assertEqual(ctx.exception.status, 409)
         self.assertEqual(data, original)
 
@@ -90,7 +90,7 @@ class WriteInplaceTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile() as f:
             f.write(old)
             f.flush()
-            miner_api.write_inplace(f, old, new)
+            miner.write_inplace(f, old, new)
             f.seek(0)
             self.assertEqual(f.read(), new)
 
@@ -107,9 +107,9 @@ class WriteInplaceTests(unittest.TestCase):
                     raise OSError('simulated fsync failure')
                 return real_fsync(fd)
 
-            with mock.patch.object(miner_api.os, 'fsync', flaky_fsync):
+            with mock.patch.object(miner.os, 'fsync', flaky_fsync):
                 with self.assertRaises(OSError):
-                    miner_api.write_inplace(f, old, new)
+                    miner.write_inplace(f, old, new)
 
             f.seek(0)
             self.assertEqual(f.read(), old)
@@ -126,7 +126,7 @@ class RoutePolicyTests(unittest.TestCase):
         ]
         for method, parts in unlocked:
             with self.subTest(method=method, parts=parts):
-                self.assertFalse(miner_api.needs_profile_lock(method, parts))
+                self.assertFalse(http_server.needs_profile_lock(method, parts))
         locked = [
             ('GET', ['v1', 'channels', 'alpha']),
             ('PATCH', ['v1', 'settings']),
@@ -136,15 +136,15 @@ class RoutePolicyTests(unittest.TestCase):
         ]
         for method, parts in locked:
             with self.subTest(method=method, parts=parts):
-                self.assertTrue(miner_api.needs_profile_lock(method, parts))
+                self.assertTrue(http_server.needs_profile_lock(method, parts))
 
     def test_profile_matches(self):
-        self.assertTrue(miner_api.profile_matches(None, None))
-        self.assertTrue(miner_api.profile_matches(None, '1'))
-        self.assertTrue(miner_api.profile_matches(1, '1'))
-        self.assertFalse(miner_api.profile_matches(1, None))
-        self.assertFalse(miner_api.profile_matches(1, '2'))
-        self.assertFalse(miner_api.profile_matches(1, '01'))
+        self.assertTrue(http_server.profile_matches(None, None))
+        self.assertTrue(http_server.profile_matches(None, '1'))
+        self.assertTrue(http_server.profile_matches(1, '1'))
+        self.assertFalse(http_server.profile_matches(1, None))
+        self.assertFalse(http_server.profile_matches(1, '2'))
+        self.assertFalse(http_server.profile_matches(1, '01'))
 
 
 class ReadBoundedTests(unittest.TestCase):
@@ -153,8 +153,8 @@ class ReadBoundedTests(unittest.TestCase):
         r, w = os.pipe()
         os.write(w, b'x' * 100)
         os.close(w)
-        with self.assertRaises(miner_api.Problem) as ctx:
-            miner_api.read_bounded(r, 50, time.monotonic() + 5)
+        with self.assertRaises(miner.Problem) as ctx:
+            miner.read_bounded(r, 50, time.monotonic() + 5)
         self.assertEqual(ctx.exception.status, 503)
         os.close(r)
 
@@ -162,7 +162,7 @@ class ReadBoundedTests(unittest.TestCase):
         r, w = os.pipe()
         os.write(w, b'x' * 100)
         os.close(w)
-        self.assertEqual(miner_api.read_bounded(r, 1000, time.monotonic() + 5), b'x' * 100)
+        self.assertEqual(miner.read_bounded(r, 1000, time.monotonic() + 5), b'x' * 100)
         os.close(r)
 
         # already-expired deadline -> subprocess.TimeoutExpired
@@ -170,13 +170,13 @@ class ReadBoundedTests(unittest.TestCase):
         os.write(w, b'x' * 100)
         os.close(w)
         with self.assertRaises(subprocess.TimeoutExpired):
-            miner_api.read_bounded(r, 1000, time.monotonic() - 1)
+            miner.read_bounded(r, 1000, time.monotonic() - 1)
         os.close(r)
 
 
 class OnlineStatusTests(unittest.TestCase):
     def test_online_status_rejects_corrupt_numbers(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             db = os.path.join(d, 'bot.sqlite3')
             storage = Storage(db)
@@ -185,74 +185,55 @@ class OnlineStatusTests(unittest.TestCase):
                 Storage.put(c, 'source_status', 'ok')
                 Storage.put(c, 'caught_up', 1)
                 Storage.put(c, 'heartbeat', 'broken')
-            with mock.patch.object(miner_api, 'DB', db):
-                self.assertEqual(miner_api.online_status(), {'channels': [], 'source_ready': False})
+            with mock.patch.object(miner, 'DB', db):
+                self.assertEqual(miner.online_status(), {'channels': [], 'source_ready': False})
 
 
 class ProfileUiScopesTests(unittest.TestCase):
-    def test_profile_ui_scopes(self):
-        """Static guard: profile ops are scoped; deferred profile flows check stale profile.
-
-        bot.main cannot be imported without the Telegram package, so read source.
-        """
-        main_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, 'bot', 'main.py')
-        with open(main_py, encoding='utf-8') as f:
-            source = f.read()
-
-        # literal SCOPED_OPS assignment contains the profile ops
-        match = re.search(r'SCOPED_OPS\s*=\s*\{[^}]*\}', source)
-        self.assertIsNotNone(match, 'SCOPED_OPS literal assignment not found')
-        scoped_ops = match.group(0)
+    def test_profile_ops_are_scoped(self):
+        from app.interfaces.telegram import ui
         for op in ('pa', 'pc', 'pr', 'pdc'):
-            self.assertIn("'" + op + "'", scoped_ops)
+            self.assertIn(op, ui.SCOPED_OPS)
 
-        # text_handler stale-profile check covers deferred profile text flows
-        tm = re.search(r'async def text_handler\b.*?(?=\n(?:async def|def)\b|\Z)', source, re.S)
-        self.assertIsNotNone(tm, 'text_handler not found')
-        body = tm.group(0)
-        stale = re.search(r'if any\(.*?profiles\.active_id\(\).*?return', body, re.S)
-        self.assertIsNotNone(stale, 'stale-profile check not found in text_handler')
-        check = stale.group(0)
-        self.assertIn('await_profile_create', check)
-        self.assertIn('await_profile_rename', check)
+    def test_deferred_profile_flows_check_stale_profile(self):
+        from app.interfaces.telegram import ui
+        for key in ('await_profile_create', 'await_profile_rename'):
+            self.assertIn(key, ui.DEFERRED_KEYS)
+        self.assertTrue(ui.deferred_action_stale(
+            {'await_profile_create': True, 'channel_action_profile': 1}, 2
+        ))
+        self.assertFalse(ui.deferred_action_stale(
+            {'await_profile_create': True, 'channel_action_profile': 2}, 2
+        ))
+        self.assertFalse(ui.deferred_action_stale({}, 2))
 
 
 class DeploymentManifestTests(unittest.TestCase):
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    def test_hash_manifest_matches_repo_sources(self):
-        """Manifest must cover exactly the installer file list with current hashes."""
-        installer = (self.ROOT + '/install.sh')
-        with open(installer, encoding='utf-8') as f:
-            source = f.read()
-        match = re.search(r'^FILES=\(([^)]*)\)$', source, re.M | re.S)
-        self.assertIsNotNone(match, 'install.sh FILES array not found')
-        files = match.group(1).split()
-        with open(self.ROOT + '/hashes.json', encoding='utf-8') as f:
-            manifest = json.load(f)
-        self.assertEqual(set(manifest), set(files))
-        for name, entry in manifest.items():
-            with self.subTest(name=name):
-                with open(self.ROOT + '/' + name, 'rb') as f:
-                    expected = hashlib.sha256(f.read()).hexdigest()
-                self.assertEqual(entry['new'], expected)
-
-    def test_critical_hashes_allow_repeated_install(self):
-        """After a successful install the new deployed hash must be allowed too."""
-        with open(self.ROOT + '/hashes.json', encoding='utf-8') as f:
-            manifest = json.load(f)
-        for name in ('miner_api.py', 'collector.py'):
-            with self.subTest(name=name):
-                self.assertIn(manifest[name]['new'], manifest[name]['allowed'])
-
-    def test_hash_gate_keeps_deployed_check(self):
-        """Installer must fail closed on an unknown deployed miner_api/collector."""
-        with open(self.ROOT + '/install.sh', encoding='utf-8') as f:
-            source = f.read()
-        self.assertRegex(
-            source,
-            r"if name in \('miner_api\.py', 'collector\.py'\) and current not in entry\['allowed'\]:",
-        )
+    def test_docker_only_topology_manifest(self):
+        """Deployment is Docker Compose only; there is no installer/hash manifest."""
+        with open(self.ROOT + '/compose.yaml', encoding='utf-8') as f:
+            compose = f.read()
+        self.assertIn('command: ["python", "-u", "-m", "app.bootstrap.supervisor"]', compose)
+        self.assertIn('env_file: .env', compose)
+        self.assertIn('127.0.0.1:8765:8765', compose)
+        self.assertIn('BOT_DB: /data/bot.sqlite3', compose)
+        self.assertIn('MINER_CONTAINER: miner', compose)
+        self.assertIn('/var/run/docker.sock:/var/run/docker.sock', compose)
+        self.assertNotIn('docker-proxy', compose)
+        self.assertNotIn('install.sh', compose)
+        with open(self.ROOT + '/Dockerfile', encoding='utf-8') as f:
+            dockerfile = f.read()
+        self.assertIn('CMD ["python", "-u", "-m", "app.bootstrap.launcher"]', dockerfile)
+        self.assertIn('COPY app ./app', dockerfile)
+        with open(self.ROOT + '/i.sh', encoding='utf-8') as f:
+            script = f.read()
+        self.assertIn('git pull', script)
+        self.assertIn('docker compose up -d', script)
+        self.assertNotIn('install.sh', script)
+        self.assertFalse(os.path.exists(self.ROOT + '/install.sh'))
+        self.assertFalse(os.path.exists(self.ROOT + '/hashes.json'))
 
     def test_dependencies_pinned(self):
         """Runtime dependencies and base image must use verified digests."""
@@ -269,7 +250,7 @@ class UserscriptApiHostTests(unittest.TestCase):
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     def test_userscript_rejects_twitch_api_host(self):
-        with open(self.ROOT + '/tampermonkey_script.js', encoding='utf-8') as f:
+        with open(self.ROOT + '/userscript/tampermonkey_script.js', encoding='utf-8') as f:
             source = f.read()
         self.assertIn('function isForbiddenApiHost', source)
         calls = len(re.findall(r'(?<!function )isForbiddenApiHost\(', source))
@@ -293,7 +274,7 @@ class ReadmeTopologyTests(unittest.TestCase):
     def test_readme_matches_topology(self):
         with open(self.ROOT + '/README.md', encoding='utf-8') as f:
             readme = f.read()
-        for needle in ('docker.sock', '127.0.0.1:8765', 'install.sh',
+        for needle in ('docker.sock', '127.0.0.1:8765',
                        'X-Profile-Id', 'python3 -m unittest discover -s tests -v'):
             with self.subTest(needle=needle):
                 self.assertIn(needle, readme)
@@ -317,25 +298,25 @@ class AuthOrderTests(unittest.TestCase):
             self.responded.append((status, obj))
 
     def test_invalid_api_key_fails_before_profile_lock_or_recover(self):
-        from bot import profiles
+        from app.services import profiles
 
         fake = self.FakeHandler(headers={'X-API-Key': 'definitely-wrong'}, command='GET', path='/v1/lists')
         lock_mock = mock.Mock(side_effect=AssertionError('profiles.lock must not run before auth'))
         recover_mock = mock.Mock(side_effect=AssertionError('profiles.recover must not run before auth'))
         with mock.patch.object(profiles, 'lock', lock_mock), mock.patch.object(profiles, 'recover', recover_mock):
-            miner_api.Handler.dispatch(fake)
+            http_server.Handler.dispatch(fake)
         self.assertEqual(fake.responded, [(401, {'error': 'Неверный API-ключ'})])
         lock_mock.assert_not_called()
         recover_mock.assert_not_called()
 
     def test_missing_api_key_fails_before_profile_lock_or_recover(self):
-        from bot import profiles
+        from app.services import profiles
 
         fake = self.FakeHandler(headers={}, command='POST', path='/v1/profiles')
         lock_mock = mock.Mock(side_effect=AssertionError('profiles.lock must not run before auth'))
         recover_mock = mock.Mock(side_effect=AssertionError('profiles.recover must not run before auth'))
         with mock.patch.object(profiles, 'lock', lock_mock), mock.patch.object(profiles, 'recover', recover_mock):
-            miner_api.Handler.dispatch(fake)
+            http_server.Handler.dispatch(fake)
         self.assertEqual(fake.responded, [(401, {'error': 'Неверный API-ключ'})])
         lock_mock.assert_not_called()
         recover_mock.assert_not_called()
@@ -345,13 +326,13 @@ class SafeIntTests(unittest.TestCase):
     """M2: safe_int returns default for non-numeric/overflow values; normal case preserved."""
 
     def test_safe_int_normal_case(self):
-        self.assertEqual(miner_api.safe_int('2', 7), 2)
-        self.assertEqual(miner_api.safe_int(' 3 ', 7), 3)
-        self.assertEqual(miner_api.safe_int('+6', 7), 6)
-        self.assertEqual(miner_api.safe_int('-5', 7), -5)
-        self.assertEqual(miner_api.safe_int('0', 7), 0)
-        self.assertEqual(miner_api.safe_int(4, 7), 4)
-        self.assertEqual(miner_api.safe_int('007', 99), 7)
+        self.assertEqual(miner.safe_int('2', 7), 2)
+        self.assertEqual(miner.safe_int(' 3 ', 7), 3)
+        self.assertEqual(miner.safe_int('+6', 7), 6)
+        self.assertEqual(miner.safe_int('-5', 7), -5)
+        self.assertEqual(miner.safe_int('0', 7), 0)
+        self.assertEqual(miner.safe_int(4, 7), 4)
+        self.assertEqual(miner.safe_int('007', 99), 7)
 
     def test_safe_int_corrupt_inputs_return_default(self):
         corrupt = [
@@ -361,10 +342,10 @@ class SafeIntTests(unittest.TestCase):
         ]
         for bad in corrupt:
             with self.subTest(bad=repr(bad)[:40]):
-                self.assertEqual(miner_api.safe_int(bad, 42), 42)
+                self.assertEqual(miner.safe_int(bad, 42), 42)
 
     def test_corrupt_stored_numbers_do_not_500_settings_diagnostics_refresh(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             db = os.path.join(d, 'bot.sqlite3')
             storage = Storage(db)
@@ -372,25 +353,25 @@ class SafeIntTests(unittest.TestCase):
                 Storage.put(c, 'interval', 'broken')
                 Storage.put(c, 'parse_errors', 'not-a-number')
                 Storage.put(c, 'scan_seq', '???')
-            with mock.patch.object(miner_api, 'DB', db):
-                settings = miner_api.settings()
+            with mock.patch.object(miner, 'DB', db):
+                settings = miner.settings()
                 self.assertEqual(settings['interval'], 2)
-                diag = miner_api.diagnostics()
+                diag = miner.diagnostics()
                 self.assertEqual(diag['parse_errors'], 0)
                 self.assertEqual(diag['scan_seq'], 0)
                 self.assertEqual(diag['source_status'], 'waiting')
-                refresh = miner_api.refresh()
+                refresh = miner.refresh()
                 self.assertEqual(refresh, {'ok': True, 'status': 'requested', 'scan_seq': 0})
 
 
 class ParserEventTests(unittest.TestCase):
-    """M6 / spec Decision 14: bot.parser.parse snapshot and balance events."""
+    """M6 / spec Decision 14: parser.parse snapshot and balance events."""
 
     STAMP = '30/11/26 12:34:56'
     EXPECT_STAMP = '2026-11-30 12:34:56'
 
     def test_parse_snapshot_event(self):
-        from bot import parser
+        from app.domain import parser
         req = "{'operationName': 'ChannelPointsContext', 'variables': {'channelLogin': 'SomeUser'}}"
         resp = json.dumps({
             'data': {'community': {'channel': {
@@ -418,7 +399,7 @@ class ParserEventTests(unittest.TestCase):
         )
 
     def test_parse_snapshot_event_rejects_corrupt_inputs(self):
-        from bot import parser
+        from app.domain import parser
         # corrupt balance / missing lists / duplicate reward ids / bad login -> None
         base = {'data': {'community': {'channel': {
             'id': '1', 'self': {'communityPoints': {'balance': 5}},
@@ -436,7 +417,7 @@ class ParserEventTests(unittest.TestCase):
         self.assertIsNone(parser.parse(f"{self.STAMP} ChannelPointsContext Data: {badlogin}, Status code: 200, Content: {good}"))
 
     def test_parse_balance_event(self):
-        from bot import parser
+        from app.domain import parser
         inner = {'type': 'points-earned', 'data': {'balance': {'channel_id': '12345', 'balance': 300}}}
         outer = {'type': 'MESSAGE', 'data': {'topic': 'community-points-user-v1.12345', 'message': json.dumps(inner)}}
         line = f"{self.STAMP} Received: {json.dumps(outer)}"
@@ -457,7 +438,7 @@ class StorageHelpersTests(unittest.TestCase):
     """M6 / spec Decision 14: Storage evaluate / shortage / mode helpers on a temporary DB."""
 
     def _make_db(self, d, balance=500, cost=100, fired=0):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         st = Storage(os.path.join(d, 'bot.sqlite3'))
         with st.db() as c:
             c.execute("INSERT INTO channels(id,login,balance,alerts) VALUES('1','alpha',?,1)", (balance,))
@@ -466,7 +447,7 @@ class StorageHelpersTests(unittest.TestCase):
         return st
 
     def test_evaluate_enqueues_then_clears_outbox(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._make_db(d, balance=500, cost=100)
             with st.db() as c:
@@ -481,7 +462,7 @@ class StorageHelpersTests(unittest.TestCase):
                 self.assertEqual(c.execute("SELECT fired FROM watches WHERE channel_id='1' AND reward_id='r'").fetchone()[0], 0)
 
     def test_shortage(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._make_db(d, balance=500, cost=100)
             with st.db() as c:
@@ -492,7 +473,7 @@ class StorageHelpersTests(unittest.TestCase):
                 self.assertIsNone(Storage.shortage(c, 'no-watches', 500))
 
     def test_mode_helpers_defaults_and_setters(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._make_db(d)
             with st.db() as c:
@@ -528,7 +509,7 @@ class StorageHelpersTests(unittest.TestCase):
                     Storage.set_global_mode(c, 'retention_global', 'maybe')
 
     def test_corrupt_mode_values_fall_back_to_inherit(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._make_db(d)
             with st.db() as c:
@@ -545,7 +526,7 @@ class ReplaceMinerListTests(unittest.TestCase):
             b"twitch_miner.mine([Streamer('alpha')])\n")
 
     def test_replace_miner_list_roundtrip(self):
-        from bot import profile_model
+        from app.services import profile_model
         original = self.DATA
         # span of the original list
         o_start, o_end, _ = profile_model._list_parts(original)
@@ -563,7 +544,7 @@ class ReplaceMinerListTests(unittest.TestCase):
         self.assertEqual(out[n_start:n_end], new_list)
         self.assertEqual(logins, ['alpha', 'beta'])
         # parsed settings survive
-        _, _, items = miner_api.parse_config(out)
+        _, _, items = miner.parse_config(out)
         beta = next(i for i in items if i['login'] == 'beta')
         self.assertFalse(beta['settings']['make_predictions'])
 
@@ -573,13 +554,13 @@ class ReplaceMinerListTests(unittest.TestCase):
         self.assertEqual(back, original)
 
     def test_replace_miner_list_rejects_mismatch(self):
-        from bot import profile_model
+        from app.services import profile_model
         encoded = base64.b64encode(b"[Streamer('alpha'), Streamer('beta')]").decode('ascii')
         with self.assertRaises(ValueError):
             profile_model.replace_miner_list(self.DATA, encoded, ['alpha'])  # wrong expected logins
         with self.assertRaises(ValueError):
             profile_model.replace_miner_list(self.DATA, 'not valid base64!!', ['alpha'])
-        with self.assertRaises((ValueError, miner_api.Problem)):
+        with self.assertRaises((ValueError, miner.Problem)):
             profile_model.replace_miner_list(self.DATA, base64.b64encode(b"Streamer('alpha')").decode('ascii'), ['alpha'])  # not a list
 
 
@@ -587,14 +568,14 @@ class ProfileNameValueTests(unittest.TestCase):
     """M6 / spec Decision 14: profiles.name_value."""
 
     def test_name_value_normalizes_and_validates(self):
-        from bot import profiles
+        from app.services import profiles
         self.assertEqual(profiles.name_value('  Hello World  '), ('Hello World', 'hello world'))
         self.assertEqual(profiles.name_value('STRASSE'), ('STRASSE', 'strasse'))
         self.assertEqual(profiles.name_value('Основной'), ('Основной', 'основной'))
         self.assertEqual(profiles.name_value('x' * 80), ('x' * 80, 'x' * 80))
         for bad in ('', '   ', None, 123, 'x' * 81, 'a\nb', 'a\tb', 'a\x00b', 'a\x1fb', '\nname', 'name\n'):
             with self.subTest(bad=repr(bad)):
-                with self.assertRaises(miner_api.Problem) as ctx:
+                with self.assertRaises(miner.Problem) as ctx:
                     profiles.name_value(bad)
                 self.assertEqual(ctx.exception.status, 400)
 
@@ -603,7 +584,7 @@ class RewardTrackingTests(unittest.TestCase):
     """Availability and price change tracking for watched rewards."""
 
     def _storage(self, d, alerts=1):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         st = Storage(os.path.join(d, 'bot.sqlite3'))
         with st.db() as c:
             c.execute(
@@ -631,7 +612,7 @@ class RewardTrackingTests(unittest.TestCase):
             c.execute('DELETE FROM outbox')
 
     def test_price_change_directions_and_global_toggle(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._storage(d)
             with st.db() as c:
@@ -671,7 +652,7 @@ class RewardTrackingTests(unittest.TestCase):
             self.assertIn('130 → 140', events[0]['message'])
 
     def test_availability_transitions(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._storage(d)
             steps = [
@@ -704,7 +685,7 @@ class RewardTrackingTests(unittest.TestCase):
                     self._clear_events(st)
 
     def test_alerts_and_global_toggle_keep_baseline_valid(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._storage(d, alerts=0)
             with st.db() as c:
@@ -736,7 +717,7 @@ class RewardTrackingTests(unittest.TestCase):
             self.assertIn('Сейчас выключена стримером.', events[0]['message'])
 
     def test_uninitialized_watch_baseline_is_silent(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._storage(d)
             with st.db() as c:
@@ -755,7 +736,7 @@ class RewardTrackingTests(unittest.TestCase):
                 self.assertEqual(tuple(row), (1, 250))
 
     def test_events_survive_ready_evaluate_and_delivery_keeps_watch(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._storage(d)
             with st.db() as c:
@@ -787,21 +768,21 @@ class RewardTrackingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             local = os.path.join(d, 'bot.sqlite3')
             self._storage(d)
-            with mock.patch.object(miner_api, 'DB', local):
-                defaults = miner_api.settings()
+            with mock.patch.object(miner, 'DB', local):
+                defaults = miner.settings()
                 self.assertEqual(defaults['reward_availability_global'], 'yes')
                 self.assertEqual(defaults['reward_price_global'], 'yes')
-                updated = miner_api.settings({
+                updated = miner.settings({
                     'reward_availability_global': 'no',
                     'reward_price_global': 'no',
                 })
                 self.assertEqual(updated['reward_availability_global'], 'no')
                 self.assertEqual(updated['reward_price_global'], 'no')
-                with self.assertRaises(miner_api.Problem):
-                    miner_api.settings({'reward_price_global': 'maybe'})
+                with self.assertRaises(miner.Problem):
+                    miner.settings({'reward_price_global': 'maybe'})
 
     def test_paused_or_out_of_stock_rewards_are_not_ready_or_shortage(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._storage(d)
             with st.db() as c:
@@ -826,7 +807,7 @@ class RewardTrackingTests(unittest.TestCase):
                 )
 
     def test_aggregate_reset_preserves_event_notifications(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             st = self._storage(d)
             with st.db() as c:
@@ -848,7 +829,7 @@ class RewardTrackingTests(unittest.TestCase):
                 )
 
     def test_api_disabling_channel_alerts_clears_pending_events(self):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         with tempfile.TemporaryDirectory() as d:
             local = os.path.join(d, 'bot.sqlite3')
             st = self._storage(d)
@@ -856,13 +837,13 @@ class RewardTrackingTests(unittest.TestCase):
                 c.execute("UPDATE rewards SET enabled=0 WHERE id='r'")
                 Storage.process_reward_events(c)
             self.assertEqual(len(self._events(st)), 1)
-            with mock.patch.object(miner_api, 'DB', local):
-                result = miner_api.channel_options('alpha', {'alerts': False})
+            with mock.patch.object(miner, 'DB', local):
+                result = miner.channel_options('alpha', {'alerts': False})
             self.assertFalse(result['alerts'])
             self.assertEqual(self._events(st), [])
 
     def test_parser_persists_optional_paused_and_stock(self):
-        from bot import parser
+        from app.domain import parser
         with tempfile.TemporaryDirectory() as d:
             st = self._storage(d)
             req = "{'operationName': 'ChannelPointsContext', 'variables': {'channelLogin': 'alpha'}}"
@@ -901,7 +882,7 @@ class ChannelCleanupTests(unittest.TestCase):
     CONFIG = b"import twitch_miner\nfrom twitch_miner import Streamer\ntwitch_miner.mine([Streamer('alpha')])\n"
 
     def _seed(self, db_path):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         st = Storage(db_path)
         with st.db() as c:
             c.execute(
@@ -927,7 +908,7 @@ class ChannelCleanupTests(unittest.TestCase):
         return st
 
     def _assert_purged(self, db_path):
-        from bot.storage import Storage
+        from app.infrastructure.storage import Storage
         st = Storage(db_path)
         with st.db() as c:
             for sql in (
@@ -947,11 +928,11 @@ class ChannelCleanupTests(unittest.TestCase):
             with open(config_path, 'wb') as f:
                 f.write(self.CONFIG)
             self._seed(db)
-            with mock.patch.object(miner_api, 'DB', db), \
-                    mock.patch.object(miner_api, 'CONFIG', config_path):
-                result = miner_api.lists_put('alpha', {'list': 'black'})
+            with mock.patch.object(miner, 'DB', db), \
+                    mock.patch.object(miner, 'CONFIG', config_path):
+                result = miner.lists_put('alpha', {'list': 'black'})
                 self.assertEqual(result['list'], 'black')
-                self.assertEqual(miner_api.lists_get()['black'], ['alpha'])
+                self.assertEqual(miner.lists_get()['black'], ['alpha'])
             with open(config_path, 'rb') as f:
                 self.assertNotIn(b"Streamer('alpha')", f.read())
             self._assert_purged(db)
@@ -964,10 +945,11 @@ class ChannelCleanupTests(unittest.TestCase):
                 f.write(b"import twitch_miner\nfrom twitch_miner import Streamer\n"
                         b"twitch_miner.mine([Streamer('beta')])\n")
             self._seed(db)
-            with mock.patch.object(miner_api, 'DB', db), \
-                    mock.patch.object(miner_api, 'CONFIG', config_path):
-                miner_api.lists_put('alpha', {'list': 'black'})
-                lists = miner_api.lists_get()
+            with mock.patch.object(miner, 'DB', db), \
+                    mock.patch.object(miner, 'CONFIG', config_path):
+                miner.lists_put('alpha', {'list': 'black'})
+                miner.sync_miner()
+                lists = miner.lists_get()
                 self.assertEqual(lists['black'], ['alpha'])
                 self.assertEqual(lists['white'], ['beta'])
             self._assert_purged(db)
@@ -979,16 +961,18 @@ class ChannelCleanupTests(unittest.TestCase):
             with open(config_path, 'wb') as f:
                 f.write(self.CONFIG)
             self._seed(db)
-            with mock.patch.object(miner_api, 'DB', db), \
-                    mock.patch.object(miner_api, 'CONFIG', config_path):
+            with mock.patch.object(miner, 'DB', db), \
+                    mock.patch.object(miner, 'CONFIG', config_path):
                 self.assertEqual(
-                    [x['login'] for x in miner_api.config()], ['alpha']
+                    [x['login'] for x in miner.config()], ['alpha']
                 )
+                miner.sync_miner()
                 with open(config_path, 'wb') as f:
                     f.write(b"import twitch_miner\nfrom twitch_miner import Streamer\n"
                             b"twitch_miner.mine([])\n")
-                self.assertEqual(miner_api.config(), [])
-                self.assertEqual(miner_api.lists_get()['black'], ['alpha'])
+                self.assertEqual(miner.config(), [])
+                miner.sync_miner()
+                self.assertEqual(miner.lists_get()['black'], ['alpha'])
             self._assert_purged(db)
 
 

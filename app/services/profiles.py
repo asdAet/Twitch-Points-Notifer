@@ -1,17 +1,16 @@
 """Channel-profile persistence. Call operations under the shared profile lock."""
 import base64
 import fcntl
-import hashlib
 import json
 import os
 import sqlite3
 import tempfile
 from contextlib import contextmanager
 
-import miner_api as miner
-import config as cfg
-from bot import profile_model as model
-from bot.storage import Storage
+from app.services import miner
+from app import config as cfg
+from app.services import profile_model as model
+from app.infrastructure.storage import Storage
 
 LOCKFILE = os.path.join(os.path.dirname(miner.DB), '.channel-profiles.lock')
 JOURNAL = os.path.join(os.path.dirname(miner.DB), '.channel-profiles-recovery.json')
@@ -161,44 +160,93 @@ def delete(pid):
         if not c.execute('DELETE FROM channel_profiles WHERE id=?',(pid,)).rowcount: raise miner.Problem(404, cfg.PROFILE_NOT_FOUND_ERROR)
     return {'ok':True}
 
-def _restore(c, snap):
+def _login(value):
+    # miner.login_value signals a 400 Problem; a snapshot must fail as corrupt instead.
+    try: return miner.login_value(value)
+    except miner.Problem as e: raise ValueError('invalid login') from e
+
+def _validate_snapshot(snap):
+    """Return a normalized copy of a profile snapshot, or raise ValueError.
+
+    Runs before any database mutation so a corrupt profile cannot leave a
+    half-restored state or surface as a generic sqlite3 error.
+    """
     if not isinstance(snap,dict) or snap.get('version')!=1 or not isinstance(snap.get('lists'),list) or not isinstance(snap.get('channels'),list): raise ValueError('invalid snapshot')
+    if not isinstance(snap.get('miner_list_b64'),str): raise ValueError('invalid miner list')
+    logins=snap.get('miner_logins')
+    if not isinstance(logins,list): raise ValueError('invalid miner logins')
+    miner_logins=[]; seen=set()
+    for value in logins:
+        login=_login(value)
+        if login in seen: raise ValueError('duplicate miner login')
+        seen.add(login); miner_logins.append(login)
+    lists=[]; seen=set(); white=set()
+    for item in snap['lists']:
+        if not isinstance(item,dict) or any(k not in item for k in ('login','list','added_at','seq')): raise ValueError('invalid list entry')
+        login=_login(item['login']); kind=item['list']
+        if kind not in ('white','black','none'): raise ValueError('invalid list')
+        if login in seen: raise ValueError('duplicate list login')
+        seen.add(login)
+        added_at,seq=item['added_at'],item['seq']
+        if kind=='white' and not (added_at is None and seq is None):
+            if not isinstance(added_at,str) or type(seq) is not int: raise ValueError('invalid white list date')
+            if seq in white: raise ValueError('duplicate white order')
+            white.add(seq)
+        lists.append({'login':login,'list':kind,'added_at':added_at,'seq':seq})
+    channels=[]; seen=set()
+    for entry in snap['channels']:
+        if not isinstance(entry,dict) or any(k not in entry for k in ('id','login','alerts','modes','watches')): raise ValueError('invalid channel entry')
+        channel_id=entry['id']
+        if not isinstance(channel_id,str) or not channel_id or type(entry['alerts']) is not bool: raise ValueError('invalid channel')
+        if channel_id in seen: raise ValueError('duplicate channel')
+        seen.add(channel_id)
+        login=_login(entry['login'])
+        modes=entry['modes']
+        if not isinstance(modes,dict) or set(modes)!=set(model.MODES): raise ValueError('invalid modes')
+        for k in model.MODES:
+            if modes[k] not in ('yes','no','inherit'): raise ValueError('invalid mode')
+        watches=entry['watches']
+        if not isinstance(watches,list): raise ValueError('invalid watches')
+        unique=set()
+        for rid in watches:
+            if not isinstance(rid,str) or not rid or len(rid)>200: raise ValueError('invalid reward id')
+            if rid in unique: raise ValueError('duplicate reward id')
+            unique.add(rid)
+        channels.append({'id':channel_id,'login':login,'alerts':entry['alerts'],'modes':{k:modes[k] for k in model.MODES},'watches':list(watches)})
+    result=dict(snap)
+    result['miner_list_b64']=snap['miner_list_b64']
+    result['miner_logins']=miner_logins; result['lists']=lists; result['channels']=channels
+    return result
+
+def _restore(c, snap):
+    # The caller validates the snapshot before any mutation.
     miner.list_table(c)
     c.execute('DELETE FROM watchlist_names')
     for item in snap['lists']:
-        login=miner.login_value(item['login']); kind=item['list']
-        if kind not in ('white','black','none'): raise ValueError('invalid list')
+        login=item['login']; kind=item['list']
         c.execute('INSERT INTO watchlist_names(login,list) VALUES(?,?)',(login,kind))
         if kind == 'black':
             Storage.purge_channel(c, login)
     c.execute('DELETE FROM watchlist_white_order')
     for item in snap['lists']:
-        if item['list']=='white':
-            if item['added_at'] is None and item['seq'] is None: continue
-            if not isinstance(item['added_at'],str) or type(item['seq']) is not int: raise ValueError('invalid white list date')
+        if item['list']=='white' and item['added_at'] is not None:
             c.execute('INSERT INTO watchlist_white_order(login,added_at,seq) VALUES(?,?,?)',(item['login'],item['added_at'],item['seq']))
     c.execute('UPDATE watchlist_white_sequence SET value=MAX(value,COALESCE((SELECT MAX(seq) FROM watchlist_white_order),0)) WHERE id=1')
     c.execute('DELETE FROM miner_config_state')
-    logins=snap['miner_logins']
-    if not isinstance(logins,list): raise ValueError('invalid channel list')
-    for login in logins:
-        c.execute('INSERT INTO miner_config_state(login) VALUES(?)',(miner.login_value(login),))
+    for login in snap['miner_logins']:
+        c.execute('INSERT INTO miner_config_state(login) VALUES(?)',(login,))
     c.execute('DELETE FROM outbox'); c.execute('DELETE FROM watches')
     for k in model.MODES: c.execute('DELETE FROM settings WHERE substr(key,1,?)=?', (len(k)+1,k+':'))
     c.execute('UPDATE channels SET alerts=1')
     for entry in snap['channels']:
-        channel_id=entry['id']; login=miner.login_value(entry['login'])
-        if not isinstance(channel_id,str) or not channel_id or type(entry['alerts']) is not bool: raise ValueError('invalid channel')
+        channel_id=entry['id']; login=entry['login']
         row=c.execute('SELECT login FROM channels WHERE id=?',(channel_id,)).fetchone()
         if row is None: c.execute('INSERT INTO channels(id,login,alerts) VALUES(?,?,?)',(channel_id,login,int(entry['alerts'])))
         else: c.execute('UPDATE channels SET alerts=? WHERE id=?',(int(entry['alerts']),channel_id))
         for k in model.MODES:
             value=entry['modes'][k]
-            if value not in ('yes','no','inherit'): raise ValueError('invalid mode')
             if value!='inherit': Storage.put(c,k+':'+channel_id,value)
-        if not isinstance(entry['watches'],list): raise ValueError('invalid watches')
         for rid in entry['watches']:
-            if not isinstance(rid,str) or not rid or len(rid)>200: raise ValueError('invalid reward id')
             c.execute('INSERT INTO watches(channel_id,reward_id,fired,watch_token) VALUES(?,?,0,lower(hex(randomblob(16))))',(channel_id,rid))
             Storage.init_watch_state(c,channel_id,rid)
     # Re-evaluate against live data; log-derived data was never copied into profiles.
@@ -215,7 +263,13 @@ def switch(pid):
             if not row: raise miner.Problem(404, cfg.PROFILE_NOT_FOUND_ERROR)
             try:
                 snap=json.loads(row['snapshot'])
+                # Validate before any mutation: a corrupt profile must not
+                # leave a half-restored state.
+                snap=_validate_snapshot(snap)
                 new=model.replace_miner_list(old,snap['miner_list_b64'],snap['miner_logins'])
+            except (ValueError,KeyError,TypeError) as e:
+                raise miner.Problem(409, cfg.PROFILE_CORRUPTED) from e
+            try:
                 _reconcile(c,old)
                 current=model.capture(c,old)
                 c.execute('UPDATE channel_profiles SET snapshot=? WHERE id=?',(json.dumps(current,ensure_ascii=False,separators=(',',':')),active))
@@ -230,7 +284,8 @@ def switch(pid):
                     miner.write_inplace(f, old, old)
                     _clear_journal()
                     raise
-            except (ValueError,KeyError,TypeError) as e: raise miner.Problem(409, cfg.PROFILE_CORRUPTED) from e
+            except sqlite3.IntegrityError as e:
+                raise miner.Problem(409, cfg.PROFILE_CORRUPTED) from e
         # After transaction commit recovery knows to keep new contents.
         _clear_journal()
     return {'ok':True,'active':pid,'restart_required':True}

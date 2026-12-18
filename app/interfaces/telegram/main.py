@@ -1,13 +1,13 @@
 """Telegram-интерфейс. Доступ ограничен одним Telegram user ID."""
-import asyncio, os, time, logging, json, secrets, re, fcntl
+import asyncio, os, time, logging, json, secrets, re, fcntl, sqlite3
 from contextlib import asynccontextmanager
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, Update
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 from telegram.error import TelegramError, BadRequest
-from .storage import Storage
-import miner_api as miner
-from . import profiles
-import config as cfg
+from app.infrastructure.storage import Storage
+from app.interfaces.telegram import archives, ui
+from app.services import miner, profiles
+from app import config as cfg
 
 os.umask(0o077)
 TOKEN=os.environ['BOT_TOKEN']
@@ -15,6 +15,8 @@ OWNER=int(os.environ['TELEGRAM_USER_ID'])
 db=Storage(os.environ.get('BOT_DB',cfg.BOT_DB))
 PAGE=cfg.TELEGRAM_PAGE_SIZE
 DEFAULT_REWARD_SUFFIX=re.compile(r'^[A-Z][A-Z0-9_]*$')
+NOTIFY_CLAIM_TIMEOUT=120
+NOTIFY_DB_RETRIES=5
 
 def allowed(u): return u.effective_user and u.effective_user.id==OWNER and u.effective_chat and u.effective_chat.type=='private'
 def page_buttons(prefix,p,n):
@@ -31,14 +33,16 @@ def channel(c,num):
     return c.execute('SELECT rowid,* FROM channels WHERE rowid=? AND login<>\'\'',(num,)).fetchone()
 def source_status(c):
     status=db.get(c,'source_status',cfg.DEFAULT_SOURCE_STATUS)
+    if not db.get(c,'heartbeat',''): return status
     try:
-        last=float(db.get(c,'heartbeat','0')); interval=int(db.get(c,'interval',str(cfg.DEFAULT_INTERVAL_SECONDS)))
-        stale_after=max(90,2*interval+30)
-        if last and time.time()-last>stale_after: return cfg.COLLECTOR_STALE
-    except ValueError: return cfg.COLLECTOR_STATUS_ERROR
-    return status
+        hb,interval=db.heartbeat(c)
+    except (ValueError,TypeError,OverflowError): return cfg.COLLECTOR_STATUS_ERROR
+    return cfg.COLLECTOR_STALE if time.time()-hb>db.stale_after(interval) else status
 
 def short(s,n=45): return (s[:n-1]+'…') if len(s)>n else s
+
+def _confirmed_archives(c):
+    return archives.parse_entries(db.get(c,'archive_confirmation','[]'))
 
 def shortage(c, channel):
     return db.shortage(c, channel['id'], channel['balance'], channel['alerts'])
@@ -309,8 +313,8 @@ def render(view):
             if db.get(c,'archive_present')=='1': rows.append([B(cfg.BTN_DELETE_ARCHIVES,callback_data='deleteconfirm')])
             rows.append([B(cfg.BTN_BACK_MENU,callback_data='home:0')])
         elif kind=='deleteconfirm':
-            entries=json.loads(db.get(c,'archive_confirmation','[]'))
             token=db.get(c,'archive_confirmation_token')
+            entries=_confirmed_archives(c)
 
             if not entries or not token:
                 text=cfg.ARCHIVES_NOT_FOUND
@@ -342,32 +346,31 @@ def render(view):
         else: return render('home:0')
     return text,M(rows)
 
-SCOPED_OPS={'mineradd','mset','mdel','mrename','listadd','move','listdel','toggle','alerts','clear','chmode','pa','pc','pr','pdc'}
-
-def _base36(n):
-    result=''; chars='0123456789abcdefghijklmnopqrstuvwxyz'
-    while n: n,r=divmod(n,36); result=chars[r]+result
-    return result or '0'
-
 def _tag_markup(markup):
     active=profiles.active_id()
     if active is None: return markup
-    token=_base36(active); rows=[]
+    token=ui.base36(active); rows=[]
     for row in markup.inline_keyboard:
         out=[]
         for b in row:
-            data=b.callback_data
-            if isinstance(data,str) and data.split(':')[0] in SCOPED_OPS:
-                data+='|'+token
-                if len(data.encode('utf8'))>64: raise ValueError('Callback data too long')
-                out.append(B(b.text,callback_data=data,style=b.style))
-            else: out.append(b)
+            data=ui.tag_callback_data(b.callback_data, token)
+            out.append(B(b.text,callback_data=data,style=b.style) if data != b.callback_data else b)
         rows.append(out)
     return M(rows)
 
 async def show(update, view, notice=''):
-    text,markup=render(view)
-    markup=_tag_markup(markup)
+    try:
+        text,markup=render(view)
+        markup=_tag_markup(markup)
+    except ui.CallbackTooLong:
+        # A scoped action does not fit into callback_data. Never truncate it:
+        # fall back to the main menu with an explicit notice instead.
+        notice=(notice+'\n\n' if notice else '')+cfg.CALLBACK_TOO_LONG
+        try:
+            text,markup=render('home:0')
+            markup=_tag_markup(markup)
+        except ui.CallbackTooLong:
+            text=cfg.CALLBACK_TOO_LONG; markup=None; notice=''
     if notice: text += '\n\n'+notice
     if update.callback_query:
         try: await update.callback_query.edit_message_text(text,reply_markup=markup)
@@ -385,10 +388,10 @@ async def callback(update,ctx):
     q=update.callback_query
     if not allowed(update): await q.answer(cfg.ACCESS_DENIED,show_alert=True); return
     await q.answer()
-    v,sep,tag=q.data.partition('|'); parts=v.split(':'); op=parts[0]
+    v,tag=ui.split_callback(q.data); parts=v.split(':'); op=parts[0]
     try:
         current=profiles.active_id()
-        if op in SCOPED_OPS and current is not None and (not sep or tag!=_base36(current)):
+        if op in ui.SCOPED_OPS and current is not None and (not tag or tag!=ui.base36(current)):
             await show(update,'home:0',cfg.PROFILE_CHANGED_REOPEN); return
         if op=='noop': return
         if op=='pa':
@@ -474,7 +477,7 @@ async def callback(update,ctx):
             ctx.user_data['await_interval']=True
             await q.edit_message_text(cfg.INTERVAL_PROMPT); return
         if op in ('refresh','refreshdiag'):
-            with db.db() as c:
+            with db.tx() as c:
                 seq=int(db.get(c,'scan_seq','0')); before=int(db.get(c,'total_events','0')); db.put(c,'refresh_request',time.time_ns())
             await q.edit_message_text(cfg.REFRESH_STARTED)
             result=cfg.REFRESH_NO_RESPONSE
@@ -490,24 +493,21 @@ async def callback(update,ctx):
                             break
             await show(update,'diagnostics' if op=='refreshdiag' else 'home:0',result); return
         if op=='retainglobal':
-            with db.db() as c:
-                c.execute('BEGIN IMMEDIATE')
+            with db.tx() as c:
                 value = 'no' if db.get(c, 'retention_global', cfg.DEFAULT_RETENTION_GLOBAL) == 'yes' else 'yes'
                 db.set_global_mode(c, 'retention_global', value)
             await show(update, 'settings')
             return
 
         if op=='aggregateglobal':
-            with db.db() as c:
-                c.execute('BEGIN IMMEDIATE')
+            with db.tx() as c:
                 value = 'no' if db.get(c, 'aggregate_shortage_global', cfg.DEFAULT_AGGREGATE_SHORTAGE_GLOBAL) == 'yes' else 'yes'
                 db.set_global_mode(c, 'aggregate_shortage_global', value)
             await show(update, 'settings')
             return
 
         if op=='onlineonlyglobal':
-            with db.db() as c:
-                c.execute('BEGIN IMMEDIATE')
+            with db.tx() as c:
                 value='no' if db.get(c,'online_only_global',cfg.DEFAULT_ONLINE_ONLY_GLOBAL) == 'yes' else 'yes'
                 db.set_global_mode(c,'online_only_global',value)
             await show(update,'settings')
@@ -521,17 +521,18 @@ async def callback(update,ctx):
             if len(parts) != 4 or parts[2] not in ('retention','aggregate_shortage','online_only') or parts[3] not in ('inherit','yes','no'):
                 await show(update, 'home:0', cfg.INVALID_SETTING)
                 return
-            with db.db() as c:
-                c.execute('BEGIN IMMEDIATE')
+            found=False
+            with db.tx() as c:
                 ch=channel(c,int(parts[1]))
-                if not ch:
-                    await show(update,'home:0',cfg.CHANNEL_NOT_FOUND); return
-                db.set_channel_mode(c,ch['id'],parts[2],parts[3])
+                if ch:
+                    db.set_channel_mode(c,ch['id'],parts[2],parts[3]); found=True
+            if not found:
+                await show(update,'home:0',cfg.CHANNEL_NOT_FOUND); return
             await show(update,f'chsettings:{parts[1]}',cfg.SETTING_SAVED)
             return
 
         if op=='hidedefault':
-            with db.db() as c:
+            with db.tx() as c:
                 value='no' if db.get(c,'hide_default_rewards',cfg.DEFAULT_HIDE_DEFAULT_REWARDS) == 'yes' else 'yes'
                 db.put(c,'hide_default_rewards',value)
             await show(update, 'settings')
@@ -544,8 +545,7 @@ async def callback(update,ctx):
                 if key == 'reward_availability_global'
                 else cfg.DEFAULT_REWARD_PRICE_GLOBAL
             )
-            with db.db() as c:
-                c.execute('BEGIN IMMEDIATE')
+            with db.tx() as c:
                 value = 'no' if db.get(c, key, default) == 'yes' else 'yes'
                 db.set_reward_notify_global(c, key, value)
             await show(update, 'settings')
@@ -556,62 +556,76 @@ async def callback(update,ctx):
             return
 
         if op=='deleteconfirm':
-            with db.db() as c:
-                entries=db.get(c,'archive_entries','[]')
-                db.put(c,'archive_confirmation',entries)
-                db.put(c,'archive_confirmation_token',secrets.token_hex(8))
+            with db.tx() as c:
+                entries=archives.parse_entries(db.get(c,'archive_entries','[]'))
+                if entries:
+                    db.put(c,'archive_confirmation',json.dumps(entries))
+                    db.put(c,'archive_confirmation_token',secrets.token_hex(8))
+                    db.put(c,'archive_confirmation_at',time.time())
+                else: archives.clear(c,db)
             await show(update,'deleteconfirm')
             return
 
         if op=='delete':
-            with db.db() as c:
-                token=parts[1] if len(parts)>1 else ''
+            token=parts[1] if len(parts)>1 else ''
+            notice=''
+            with db.tx() as c:
                 expected=db.get(c,'archive_confirmation_token')
-
-                if not token or token!=expected:
+                entries=_confirmed_archives(c)
+                current=archives.parse_entries(db.get(c,'archive_entries','[]'))
+                valid=archives.confirmation_valid(
+                    token,expected,entries,current,
+                    archives.confirmation_time(db.get(c,'archive_confirmation_at','0')),
+                    time.time(),cfg.ARCHIVE_CONFIRM_TTL_SECONDS
+                )
+                if not valid:
+                    if expected or entries: archives.clear(c,db)
                     notice=cfg.CONFIRMATION_EXPIRED
                 elif db.get(c,'delete_requested','0')=='1':
                     notice=cfg.DELETE_ALREADY_PENDING
                 else:
-                    db.put(
-                        c,'archive_delete_payload',
-                        db.get(c,'archive_confirmation','[]')
-                    )
-                    db.put(c,'archive_confirmation_token','')
+                    db.put(c,'archive_delete_payload',json.dumps(entries))
+                    db.put(c,'delete_request_token',secrets.token_hex(16))
                     db.put(c,'delete_requested','1')
                     db.put(c,'delete_result',cfg.DELETE_REQUEST_SENT)
-                    notice=''
-
+                    archives.clear(c,db)
             await show(update,'settings',notice)
             return
         if op=='toggle':
             rewardrow=int(parts[1]); p=int(parts[2])
-            with db.db() as c:
+            view=f'home:0'; notice=''
+            with db.tx() as c:
                 r=c.execute('SELECT r.*,ch.rowid AS chrow FROM rewards r JOIN channels ch ON ch.id=r.channel_id WHERE r.rowid=?',(rewardrow,)).fetchone()
-                if not r: await show(update,'home:0',cfg.REWARD_NOT_FOUND); return
-                if c.execute('SELECT 1 FROM watches WHERE channel_id=? AND reward_id=?',(r['channel_id'],r['id'])).fetchone():
-                    c.execute('DELETE FROM watches WHERE channel_id=? AND reward_id=?',(r['channel_id'],r['id']))
-                    c.execute('DELETE FROM outbox WHERE channel_id=? AND reward_id=?',(r['channel_id'],r['id']))
-                    if db.aggregate(c,r['channel_id'])[1]: db.reevaluate_channel(c,r['channel_id'],reset=True)
+                if not r:
+                    notice=cfg.REWARD_NOT_FOUND
                 else:
-                    if not r['present']:
-                        await show(update,f"rewards:{r['chrow']}:{p}",cfg.REWARD_MISSING); return
-                    c.execute("INSERT INTO watches(channel_id,reward_id,watch_token) VALUES(?,?,lower(hex(randomblob(16))))",(r['channel_id'],r['id']))
-                    db.init_watch_state(c,r['channel_id'],r['id'])
-                    db.reevaluate_channel(c,r['channel_id'],reset=db.aggregate(c,r['channel_id'])[1])
-                view=f"rewards:{r['chrow']}:{p}"
-            await show(update,view); return
+                    view=f"rewards:{r['chrow']}:{p}"
+                    if c.execute('SELECT 1 FROM watches WHERE channel_id=? AND reward_id=?',(r['channel_id'],r['id'])).fetchone():
+                        c.execute('DELETE FROM watches WHERE channel_id=? AND reward_id=?',(r['channel_id'],r['id']))
+                        c.execute('DELETE FROM outbox WHERE channel_id=? AND reward_id=?',(r['channel_id'],r['id']))
+                        if db.aggregate(c,r['channel_id'])[1]: db.reevaluate_channel(c,r['channel_id'],reset=True)
+                    elif not r['present']:
+                        notice=cfg.REWARD_MISSING
+                    else:
+                        c.execute("INSERT INTO watches(channel_id,reward_id,watch_token) VALUES(?,?,lower(hex(randomblob(16))))",(r['channel_id'],r['id']))
+                        db.init_watch_state(c,r['channel_id'],r['id'])
+                        db.reevaluate_channel(c,r['channel_id'],reset=db.aggregate(c,r['channel_id'])[1])
+            await show(update,view,notice); return
         if op in ('alerts','clear'):
-            with db.db() as c:
+            found=True
+            with db.tx() as c:
                 ch=channel(c,int(parts[1]))
-                if not ch: await show(update,'home:0',cfg.CHANNEL_NOT_FOUND); return
-                if op=='clear':
+                if not ch:
+                    found=False
+                elif op=='clear':
                     c.execute('DELETE FROM watches WHERE channel_id=?',(ch['id'],))
                     c.execute('DELETE FROM outbox WHERE channel_id=?',(ch['id'],))
                 else:
                     c.execute('UPDATE channels SET alerts=1-alerts WHERE id=?',(ch['id'],))
                     if ch['alerts']: c.execute('DELETE FROM outbox WHERE channel_id=?',(ch['id'],))
                     db.evaluate(c,ch['id'])
+            if not found:
+                await show(update,'home:0',cfg.CHANNEL_NOT_FOUND); return
             await show(update,f'chsettings:{parts[1]}'); return
         await show(update,v)
     except (ValueError,IndexError): await show(update,'home:0',cfg.INVALID_ACTION)
@@ -619,7 +633,7 @@ async def callback(update,ctx):
 async def text_handler(update,ctx):
     if not allowed(update): return
     t=update.message.text.strip()
-    if any(ctx.user_data.get(k) for k in ('await_miner_add','await_miner_rename','await_listadd','await_profile_create','await_profile_rename')) and ctx.user_data.get('channel_action_profile')!=profiles.active_id():
+    if ui.deferred_action_stale(ctx.user_data, profiles.active_id()):
         for k in ('await_miner_add','await_miner_rename','await_listadd','await_profile_create','await_profile_rename','channel_action_profile'): ctx.user_data.pop(k,None)
         await show(update,'home:0',cfg.PROFILE_CHANGED_RESTART); return
     if ctx.user_data.get('await_profile_create'):
@@ -674,30 +688,50 @@ async def text_handler(update,ctx):
     if not ctx.user_data.get('await_interval'): return
     if not t.isascii() or not t.isdigit() or int(t)<1 or int(t)>999999999:
         await update.message.reply_text(cfg.INTERVAL_INVALID); return
-    with db.db() as c: db.put(c,'interval',int(t)); db.put(c,'refresh_request',time.time_ns())
+    with db.tx() as c: db.put(c,'interval',int(t)); db.put(c,'refresh_request',time.time_ns())
     ctx.user_data.pop('await_interval',None)
     await show(update,'settings',cfg.INTERVAL_SAVED)
 
 async def notifications(app):
+    """Deliver outbox items with an explicit claim, so a crash cannot silently lose them.
+
+    Delivery is at-least-once: a claim older than CLAIM_TIMEOUT is reset to
+    'pending' and the message may be sent again if the process died between the
+    Telegram call and marking the row delivered.
+    """
     while True:
+        item=None
         try:
-            with db.db() as c:
-                c.execute('BEGIN IMMEDIATE')
-                item=c.execute('SELECT * FROM outbox ORDER BY id LIMIT 1').fetchone()
-                if item:
-                    db.evaluate(c,item['channel_id'])
-                    item=c.execute('SELECT * FROM outbox WHERE id=? AND event_token=?',
-                                   (item['id'],item['event_token'])).fetchone()
+            with db.tx() as c:
+                item=db.claim_next(c,time.time(),NOTIFY_CLAIM_TIMEOUT)
             if item:
                 await app.bot.send_message(chat_id=OWNER,text=item['message'].removesuffix(cfg.LEGACY_NOTIFICATION_SUFFIX))
-                with db.db() as c: db.delivered(c,item)
+                await _mark_delivered(item)
             else: await asyncio.sleep(2)
         except (TelegramError,OSError):
             logging.warning(cfg.LOG_NOTIFY_SEND_FAILED)
+            if item:
+                try:
+                    with db.tx() as c: db.release_claim(c,item)
+                except Exception: logging.warning(cfg.LOG_NOTIFY_QUEUE_ERROR)
             await asyncio.sleep(30)
         except Exception:
             logging.warning(cfg.LOG_NOTIFY_QUEUE_ERROR)
             await asyncio.sleep(30)
+
+async def _mark_delivered(item):
+    """Remove a claimed row after the send, retrying ordinary DB failures."""
+    for attempt in range(NOTIFY_DB_RETRIES):
+        try:
+            with db.tx() as c:
+                db.confirm_delivery(c,item)
+            return
+        except sqlite3.Error:
+            if attempt==NOTIFY_DB_RETRIES-1:
+                # Leave the row claimed; the stale reset retries it (at-least-once).
+                logging.warning(cfg.LOG_NOTIFY_DB_FAILED)
+                return
+            await asyncio.sleep(.2+.1*attempt)
 
 async def post_init(app): app.bot_data['task']=asyncio.create_task(notifications(app))
 async def post_shutdown(app):
@@ -728,9 +762,6 @@ async def serialized_start(update,ctx):
     async with _serialized(): await start(update,ctx)
 
 async def serialized_callback(update,ctx):
-    # Refresh can wait for the collector for up to 15 seconds; it doesn't modify profile data.
-    if update.callback_query and update.callback_query.data in ('refresh','refreshdiag'):
-        await callback(update,ctx); return
     async with _serialized(): await callback(update,ctx)
 
 async def serialized_text(update,ctx):

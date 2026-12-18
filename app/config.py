@@ -226,6 +226,8 @@ ARCHIVES_CONFIRM = (
     'Восстановление может быть невозможно.'
 )
 ARCHIVES_MORE = '\n... и ещё {count}'
+# Confirmation token lifetime; an older token is treated as expired.
+ARCHIVE_CONFIRM_TTL_SECONDS = 600
 
 DIAGNOSTICS_SCREEN = (
     '🔧 Диагностика\n'
@@ -302,6 +304,8 @@ DELETE_REQUEST_SENT = 'Запрос удаления передан сборщи
 REWARD_NOT_FOUND = 'Награда не найдена.'
 REWARD_MISSING = 'Награда отсутствует.'
 INVALID_ACTION = 'Некорректное действие.'
+CALLBACK_TOO_LONG = 'Слишком длинное действие для кнопки. Откройте канал или список заново.'
+API_BUSY = 'Сервер занят, повторите позже'
 INTERVAL_SAVED = 'Частота сохранена.'
 GENERIC_ERROR = 'Не удалось выполнить действие. Проверьте диагностику и повторите.'
 LEGACY_NOTIFICATION_SUFFIX = '\nБаллов хватает. Дополнительные ограничения проверяй на Twitch.'
@@ -442,7 +446,7 @@ PROFILE_CONFIG_CHANGED_RETRY = 'run.py изменился. Повторите п
 PROFILE_CORRUPTED = 'Повреждён профиль. Переключение отменено.'
 
 # ---------------------------------------------------------------------------
-# Ошибки miner_api (видны в Telegram и ответах API)
+# Ошибки сервиса майнера (видны в Telegram и ответах API)
 # ---------------------------------------------------------------------------
 
 MINER_API_KEY_TOO_SHORT = 'MINER_API_KEY должен содержать не менее {min} символов'
@@ -526,4 +530,5 @@ SUPERVISOR_STOPPED = 'Bot or API stopped; restarting container.'
 STARTER_PROCESS_EXITED = 'Один из процессов завершился. Перезапуск контейнера.'
 LOG_NOTIFY_SEND_FAILED = 'Не удалось отправить уведомление; повтор через 30 секунд'
 LOG_NOTIFY_QUEUE_ERROR = 'Ошибка очереди уведомлений; повтор через 30 секунд'
+LOG_NOTIFY_DB_FAILED = 'Уведомление отправлено, но отметка о доставке не сохранена; возможна повторная отправка'
 LOG_TELEGRAM_HANDLER_ERROR = 'Ошибка обработки Telegram-запроса; попробуйте снова'

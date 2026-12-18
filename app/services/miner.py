@@ -1,4 +1,4 @@
-"""Local, API-key protected HTTP API for the miner configuration and bot snapshots."""
+"""Application service for the miner configuration, lists, snapshots and archives."""
 import os
 os.umask(0o077)
 import ast
@@ -7,7 +7,6 @@ import fcntl
 import hmac
 import io
 import json
-import math
 import re
 import select
 import sqlite3
@@ -15,49 +14,19 @@ import subprocess
 import secrets
 import time
 import sys
-import traceback
 from contextlib import contextmanager
 import threading
 import tokenize
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlsplit
 
-import config as cfg
+from app import config as cfg
+from app.infrastructure.miner_scripts import LOG_PATH
 
 CONFIG = os.getenv('MINER_CONFIG', cfg.MINER_CONFIG)
 DB = os.getenv('BOT_DB', cfg.BOT_DB)
 MINER = os.getenv('MINER_CONTAINER', cfg.MINER_CONTAINER)
-KEY = os.environ['MINER_API_KEY']
-if len(KEY) < 32: raise SystemExit(cfg.MINER_API_KEY_TOO_SHORT.format(min=32))
 OPTIONS = ('make_predictions', 'follow_raid', 'claim_drops', 'watch_streak')
 LOCK = threading.Lock()
 LOGIN = re.compile(r'[a-zA-Z0-9_]{1,25}\Z', re.ASCII)
-PROFILE_MISMATCH_MSG = cfg.PROFILE_MISMATCH_MSG
-
-# These routes never mutate profile/list/channel state, so they skip
-# profiles.lock() + profiles.recover(). SQLite serializes DB access; listed
-# routes may still use write_db() (BEGIN IMMEDIATE + commit) or create/alter
-# non-profile tables, but they never touch profile tables.
-NEEDS_LOCK_READS = {
-    ('GET', '/v1/snapshots'),
-    ('GET', '/v1/online'),
-    ('GET', '/v1/diagnostics'),
-    ('GET', '/v1/settings'),
-    ('GET', '/v1/watches'),
-    ('GET', '/v1/archives'),
-    ('GET', '/v1/miner/logs'),
-    ('POST', '/v1/miner/restart'),
-}
-
-def needs_profile_lock(method, parts):
-    """True unless (method, '/' + '/'.join(parts)) is an explicit no-profile-mutation allowlist entry.
-
-    Listed routes do not mutate profile/list/channel state and DB access is serialized."""
-    return (method, '/' + '/'.join(parts)) not in NEEDS_LOCK_READS
-
-def profile_matches(active, header):
-    """Stale-tab check: bootstrap (no active profile) always matches; otherwise header must equal str(active)."""
-    return active is None or header == str(active)
 
 class Problem(Exception):
     def __init__(self, status, msg): self.status, self.msg = status, msg
@@ -248,7 +217,7 @@ def modify(data, method, name=None, payload=None):
     parse_config(data)
     return data
 
-def config(action='list', name=None, payload=None):
+def config(action='list', name=None, payload=None, sync=True):
     # In-place write is required: miner bind-mounts this single file by inode.
     with LOCK:
         try:
@@ -256,12 +225,13 @@ def config(action='list', name=None, payload=None):
                 fcntl.flock(f,fcntl.LOCK_EX if action!='list' else fcntl.LOCK_SH)
                 old=f.read(); _,_,items=parse_config(old)
                 if action=='list':
-                    sync_miner_state([i['login'] for i in items])
                     return [{'login':i['login'],'settings':i['settings']} for i in items]
                 new=modify(old,action,name,payload)
                 f.seek(0)
                 if f.read()!=old: raise Problem(409,cfg.ERR_CHANGED_CONCURRENTLY)
                 write_inplace(f, old, new)
+                if not sync:
+                    return {'ok':True,'restart_required':True}
                 try:
                     if action == 'add':
                         sync_miner_watchlist(payload['login'], True)
@@ -287,6 +257,7 @@ def config(action='list', name=None, payload=None):
         except OSError: raise Problem(503,cfg.ERR_MINER_ACCESS)
 
 def snapshots(login=None):
+    c=None
     try:
         c=sqlite3.connect('file:'+DB+'?mode=ro',uri=True,timeout=10); c.row_factory=sqlite3.Row
         with c:
@@ -294,7 +265,7 @@ def snapshots(login=None):
             args=()
             if login: sql+=' AND login=? COLLATE NOCASE'; args=(login_value(login),)
             ch=c.execute(sql+' ORDER BY login',args).fetchall(); result=[]
-            from bot.storage import Storage
+            from app.infrastructure.storage import Storage
             for row in ch:
                 v=dict(row); v['alerts']=bool(v['alerts'])
                 v['rewards']=[dict(r) for r in c.execute('''SELECT r.id,r.title,r.cost,r.enabled,r.present,
@@ -307,13 +278,15 @@ def snapshots(login=None):
                     r['fired']=bool(r['fired']) if r['fired'] is not None else None
                 v['shortage']=Storage.shortage(c,row['id'],row['balance'],row['alerts'])
                 result.append(v)
-        c.close(); return result
+        return result
     except sqlite3.Error: raise Problem(503,cfg.ERR_DB_UNAVAILABLE)
+    finally:
+        if c is not None: c.close()
 
 @contextmanager
 def write_db():
     # Same schema, locks, queue and evaluation used by the Telegram bot.
-    from bot.storage import Storage
+    from app.infrastructure.storage import Storage
     if not os.path.isfile(DB): raise Problem(503, cfg.ERR_DB_UNAVAILABLE)
     c=sqlite3.connect('file:'+DB+'?mode=rw',uri=True,timeout=15); c.row_factory=sqlite3.Row
     try:
@@ -324,6 +297,19 @@ def write_db():
         c.rollback(); raise Problem(503,cfg.ERR_DB_ERROR)
     except BaseException:
         c.rollback(); raise
+    finally: c.close()
+
+@contextmanager
+def read_db():
+    # Read-only connection for GET routes: no write lock, no schema changes.
+    from app.infrastructure.storage import Storage
+    if not os.path.isfile(DB): raise Problem(503, cfg.ERR_DB_UNAVAILABLE)
+    try:
+        c=sqlite3.connect('file:'+DB+'?mode=ro',uri=True,timeout=10); c.row_factory=sqlite3.Row
+    except sqlite3.Error: raise Problem(503,cfg.ERR_DB_UNAVAILABLE)
+    try:
+        yield c,Storage
+    except sqlite3.Error: raise Problem(503,cfg.ERR_DB_UNAVAILABLE)
     finally: c.close()
 
 def find_channel(c,name):
@@ -360,7 +346,9 @@ def clear_watches(name):
         return {'ok':True,'removed':num}
 
 def channel_options(name,payload=None):
-    with write_db() as (c,storage):
+    # GET (payload is None) only reads; PATCH needs BEGIN IMMEDIATE.
+    db = write_db() if payload is not None else read_db()
+    with db as (c,storage):
         ch=find_channel(c,name); cid=ch['id']
         if payload is not None:
             allowed={'alerts','retention','aggregate_shortage','online_only'}
@@ -387,7 +375,9 @@ def channel_options(name,payload=None):
                 'online_only':online_mode,'online_only_effective':online_effective}
 
 def settings(payload=None):
-    with write_db() as (c,storage):
+    # GET (payload is None) only reads; PATCH needs BEGIN IMMEDIATE.
+    db = write_db() if payload is not None else read_db()
+    with db as (c,storage):
         if payload is not None:
             allowed={'interval','retention_global','aggregate_shortage_global','hide_default_rewards','online_only_global','reward_availability_global','reward_price_global'}
             if not isinstance(payload,dict) or not payload or set(payload)-allowed:
@@ -421,14 +411,14 @@ def refresh():
         return {'ok':True,'status':'requested','scan_seq':safe_int(storage.get(c,'scan_seq','0'),0)}
 
 def diagnostics():
-    with write_db() as (c,storage):
+    with read_db() as (c,storage):
         status=storage.get(c,'source_status','waiting')
         heartbeat=storage.get(c,'heartbeat','')
-        interval=safe_int(storage.get(c,'interval',str(cfg.DEFAULT_INTERVAL_SECONDS)),cfg.DEFAULT_INTERVAL_SECONDS)
         if heartbeat:
             try:
-                if time.time()-float(heartbeat)>max(90,2*interval+30): status='collector_stale'
-            except ValueError: status='collector_invalid_heartbeat'
+                hb, interval = storage.heartbeat(c)
+                if time.time()-hb > storage.stale_after(interval): status='collector_stale'
+            except (TypeError, ValueError, OverflowError): status='collector_invalid_heartbeat'
         try: keep=max(0,int(os.environ.get('LOG_RETENTION_DAYS',str(cfg.LOG_RETENTION_DAYS))))
         except ValueError: keep=cfg.LOG_RETENTION_DAYS
         return {'source_status':status,'last_check':storage.get(c,'last_check'),
@@ -437,9 +427,7 @@ def diagnostics():
                 'outbox_count':c.execute('SELECT count(*) FROM outbox').fetchone()[0],
                 'delete_result':storage.get(c,'delete_result'),'log_retention_days':keep}
 
-def archive_entries(c,storage):
-    try: entries=json.loads(storage.get(c,'archive_entries','[]'))
-    except ValueError: raise Problem(503,cfg.ERR_INVALID_ARCHIVE_METADATA)
+def validate_archive_entries(entries):
     if not isinstance(entries,list): raise Problem(503,cfg.ERR_INVALID_ARCHIVE_METADATA)
     for e in entries:
         if not isinstance(e,dict) or not re.fullmatch(r'[A-Za-z0-9_.-]+\.log\.\d{4}-\d{2}-\d{2}',str(e.get('name',''))):
@@ -448,13 +436,18 @@ def archive_entries(c,storage):
             raise Problem(503,cfg.ERR_INVALID_ARCHIVE_METADATA)
     return entries
 
+def archive_entries(c,storage):
+    try: entries=json.loads(storage.get(c,'archive_entries','[]'))
+    except ValueError: raise Problem(503,cfg.ERR_INVALID_ARCHIVE_METADATA)
+    return validate_archive_entries(entries)
+
 def archives_prepare():
-    # Only request deletion from a compatible dynamic collector, never delete directly.
+    # Only request deletion from a collector that supports the confirmed protocol.
     try:
         import collector
-        if not all(x in collector.DELETE_SCRIPT for x in ('st_ino','st_mtime_ns','items')) or 'archive_entries' not in collector.REMOTE:
+        if getattr(collector,'DELETE_PROTOCOL',0) < 2:
             raise Problem(409,cfg.ERR_DYNAMIC_DELETE_UNSUPPORTED)
-    except (ImportError,AttributeError): raise Problem(409,cfg.ERR_DYNAMIC_DELETE_UNSUPPORTED)
+    except ImportError: raise Problem(409,cfg.ERR_DYNAMIC_DELETE_UNSUPPORTED)
     with write_db() as (c,storage):
         if storage.get(c,'source_status')!='ok': raise Problem(409,cfg.ERR_REFRESH_BEFORE_DELETE)
         entries=archive_entries(c,storage)
@@ -475,11 +468,12 @@ def archives_delete(payload):
         entries=saved.get('entries')
         if not isinstance(entries,list) or not entries: raise Problem(409,cfg.ERR_NO_CONFIRMED_ARCHIVES)
         storage.put(c,'archive_delete_payload',json.dumps(entries)); storage.put(c,'delete_requested','1')
+        storage.put(c,'delete_request_token',secrets.token_hex(16))
         storage.put(c,'delete_result',cfg.DELETE_REQUESTED_VIA_API); storage.put(c,'api_archive_confirm','')
         return {'ok':True,'status':'queued','count':len(entries)}
 
 def archives_list():
-    with write_db() as (c,storage):
+    with read_db() as (c,storage):
         entries=archive_entries(c,storage)
         return {'archives':[{'name':x['name'],'size':x['size']} for x in entries],
                 'delete_requested':storage.get(c,'delete_requested','0')=='1','delete_result':storage.get(c,'delete_result')}
@@ -556,9 +550,50 @@ def sync_miner_state(logins):
         c.execute("DELETE FROM miner_config_state")
         c.executemany("INSERT INTO miner_config_state(login) VALUES(?)", ((x,) for x in sorted(current)))
 
+def sync_miner():
+    """Explicitly reconcile run.py with the canonical list table.
+
+    Reading run.py alone (``config('list')``) never mutates the database; only
+    this function and the background reconciler apply the miner/list invariant.
+    """
+    with LOCK:
+        try:
+            with open(CONFIG,'rb') as f:
+                fcntl.flock(f,fcntl.LOCK_SH); _,_,items=parse_config(f.read())
+        except FileNotFoundError: raise Problem(503,cfg.ERR_MINER_NOT_MOUNTED)
+        except OSError: raise Problem(503,cfg.ERR_MINER_ACCESS)
+    sync_miner_state([i['login'] for i in items])
+    return [{'login':i['login'],'settings':i['settings']} for i in items]
+
 def miner_contains(name):
     name = login_value(name)
     return any(x['login'] == name for x in config())
+
+def sync_interval(default=30):
+    """MINER_SYNC_INTERVAL in seconds; invalid or non-positive values fall back to ``default``."""
+    value = safe_int(os.environ.get('MINER_SYNC_INTERVAL'), default)
+    return value if value > 0 else default
+
+def reconcile_once():
+    """One reconciler pass: apply the miner/list invariant for direct run.py edits.
+
+    Runs under the same profile lock as API mutations so a concurrent profile
+    switch or recovery cannot interleave with the reconciliation transaction.
+    """
+    from app.services import profiles
+    with profiles.lock():
+        profiles.recover()
+        sync_miner()
+
+def reconciler_loop(interval=None):
+    """Background reconciler: never dies on a transient error, never logs secrets."""
+    delay = sync_interval() if interval is None else interval
+    while True:
+        try:
+            reconcile_once()
+        except Exception as e:
+            print(f'miner reconcile failed: {type(e).__name__}: {e}', file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 # TWH_WHITE_ORDER_V1
 def _twh_white_order_schema(c):
@@ -624,6 +659,9 @@ def white_dates_import(payload):
                 c.execute('INSERT INTO watchlist_white_order(login,added_at,seq) VALUES(?,?,(SELECT value FROM watchlist_white_sequence WHERE id=1))',(name,date))
     return {'ok':True}
 
+def operations_table(c):
+    c.execute('CREATE TABLE IF NOT EXISTS watchlist_operations (id TEXT PRIMARY KEY, login TEXT NOT NULL, list TEXT NOT NULL)')
+
 def lists_put(name, payload):
     name = login_value(name)
     if set(payload) not in ({'list'}, {'list','operation_id'}) or payload['list'] not in ('white', 'black', None):
@@ -632,26 +670,37 @@ def lists_put(name, payload):
     if op is not None and (not isinstance(op,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}',op)):
         raise Problem(400,cfg.ERR_INVALID_OPERATION_ID)
     value=payload['list'] or 'none'
-    # Moving a channel to the blacklist must also remove it from the miner.
-    # The miner API performs the file edit and applies the same list invariant
-    # used by POST/PATCH/DELETE, so there is still one source of truth.
-    if value == 'black' and miner_contains(name):
-        config('delete', name)
     with write_db() as (c, storage):
         list_table(c)
-        c.execute('CREATE TABLE IF NOT EXISTS watchlist_operations (id TEXT PRIMARY KEY, login TEXT NOT NULL, list TEXT NOT NULL)')
+        operations_table(c)
+        # Idempotency is checked before any side effect: a replayed operation
+        # must not delete the channel from run.py again after a manual re-add.
         if op:
             prior=c.execute('SELECT login,list FROM watchlist_operations WHERE id=?',(op,)).fetchone()
             if prior:
                 if prior['login']!=name or prior['list']!=value: raise Problem(409,cfg.ERR_OPERATION_REUSED)
                 return {'ok':True,'login':name,'list':payload['list'],'applied':False}
+        # Moving a channel to the blacklist also removes it from the miner.
+        # The file edit and the DB list/purge/operation update share one
+        # transaction so a concurrent reader never observes a half-applied state.
+        if value == 'black' and miner_contains(name):
+            config('delete', name, sync=False)
         c.execute("INSERT INTO watchlist_names(login,list) VALUES(?,?) ON CONFLICT(login) DO UPDATE SET list=excluded.list", (name,value))
         if value == 'black':
             storage.purge_channel(c, name)
-        if op: c.execute('INSERT INTO watchlist_operations(id,login,list) VALUES(?,?,?)',(op,name,value))
-    return {'ok': True, 'login': name, 'list': payload['list'], 'applied':True}
+            c.execute("CREATE TABLE IF NOT EXISTS miner_config_state (login TEXT PRIMARY KEY COLLATE NOCASE)")
+            c.execute("DELETE FROM miner_config_state WHERE login=?",(name,))
+        applied = True
+        if op:
+            cur=c.execute('INSERT INTO watchlist_operations(id,login,list) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING',(op,name,value))
+            applied = cur.rowcount == 1
+    return {'ok': True, 'login': name, 'list': payload['list'], 'applied':applied}
 
 def lists_import(payload):
+    """Merge imported names into the canonical lists (upsert, never a full replace).
+
+    The userscript uploads large lists in chunks, so absent names must survive.
+    """
     if set(payload) != {'white','black'}: raise Problem(400,cfg.ERR_EXPECTED_LISTS)
     white, black = payload['white'], payload['black']
     if not isinstance(white,list) or not isinstance(black,list) or len(white)+len(black)>1000:
@@ -659,29 +708,44 @@ def lists_import(payload):
     white = [login_value(x) for x in white]; black = [login_value(x) for x in black]
     if len(set(white))!=len(white) or len(set(black))!=len(black) or set(white)&set(black):
         raise Problem(400,cfg.ERR_DUPLICATE_NAMES)
+    # Imported blacklist entries must also leave run.py, otherwise the
+    # background reconciler would immediately whitelist them again.
+    miner_logins={x['login'] for x in config()} if black else set()
     with write_db() as (c,storage):
         list_table(c)
-        c.executemany('INSERT OR IGNORE INTO watchlist_names(login,list) VALUES(?,?)',
-                      [(x,'white') for x in white]+[(x,'black') for x in black])
+        c.execute("CREATE TABLE IF NOT EXISTS miner_config_state (login TEXT PRIMARY KEY COLLATE NOCASE)")
+        previous={r['login']:r['list'] for r in c.execute(
+            'SELECT login,list FROM watchlist_names WHERE login IN (%s)' %
+            ','.join('?'*len(black)), black)} if black else {}
         for name in black:
-            storage.purge_channel(c, name)
+            if name in miner_logins:
+                config('delete', name, sync=False)
+        c.executemany('INSERT INTO watchlist_names(login,list) VALUES(?,?) '
+                      'ON CONFLICT(login) DO UPDATE SET list=excluded.list',
+                      [(x,'white') for x in white]+[(x,'black') for x in black])
+        # Purge data only for channels that actually became blacklist members.
+        for name in black:
+            if previous.get(name) != 'black':
+                storage.purge_channel(c, name)
+            if name in miner_logins:
+                c.execute("DELETE FROM miner_config_state WHERE login=?",(name,))
     return lists_get()
 
 def online_status():
-    with write_db() as (c,storage):
-        c.execute('CREATE TABLE IF NOT EXISTS channel_online (login TEXT PRIMARY KEY COLLATE NOCASE, state TEXT NOT NULL, observed_at TEXT)')
-        cols={row[1] for row in c.execute('PRAGMA table_info(channel_online)')}
-        if 'collected_at' not in cols: c.execute('ALTER TABLE channel_online ADD COLUMN collected_at REAL')
-        running=storage.get(c,'online_source_ok','0')=='1' and storage.get(c,'source_status')=='ok' and storage.get(c,'caught_up')=='1'
-        if running:
-            try:
-                heartbeat=float(storage.get(c,'heartbeat','0'))
-                interval=int(storage.get(c,'interval',str(cfg.DEFAULT_INTERVAL_SECONDS)))
-                running=math.isfinite(heartbeat) and time.time()-heartbeat < max(60,2*interval+30)
-            except (TypeError,ValueError,OverflowError):
-                running=False
-        data=[dict(r) for r in c.execute('SELECT login,state,observed_at FROM channel_online WHERE collected_at >= ? ORDER BY login',(time.time()-3600,))] if running else []
-        return {'channels':data,'source_ready':running}
+    try:
+        with read_db() as (c,storage):
+            running=storage.get(c,'online_source_ok','0')=='1' and storage.get(c,'source_status')=='ok' and storage.get(c,'caught_up')=='1'
+            if running:
+                try:
+                    heartbeat,interval=storage.heartbeat(c)
+                    running=time.time()-heartbeat < storage.stale_after(interval)
+                except (TypeError,ValueError,OverflowError):
+                    running=False
+            data=[dict(r) for r in c.execute('SELECT login,state,observed_at FROM channel_online WHERE collected_at >= ? ORDER BY login',(time.time()-3600,))] if running else []
+    except sqlite3.OperationalError:
+        # Schema is created by Storage; a request may arrive before the first migration.
+        return {'channels':[],'source_ready':False}
+    return {'channels':data,'source_ready':running}
 
 def read_bounded(stream, limit, deadline):
     """Read raw fd/file ``stream`` incrementally until EOF; cap output and honor absolute ``deadline``.
@@ -705,48 +769,31 @@ def read_bounded(stream, limit, deadline):
             raise Problem(503, cfg.ERR_OUTPUT_LIMIT.format(limit=limit))
     return b''.join(chunks)
 
-def _kill_wait(p):
-    try: p.kill()
-    except OSError: pass
-    try: p.wait()
-    except OSError: pass
-
 def docker(*args, logs=False, limit=2*1024*1024):
+    # Docker-доступ ограничивается правами на docker.sock на хосте.
     try:
-        p=subprocess.Popen(['docker',*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT if logs else subprocess.DEVNULL,bufsize=0)
-    except OSError: raise Problem(503,cfg.ERR_DOCKER_UNAVAILABLE)
-    deadline=time.monotonic()+30
-    try:
-        try:
-            out=read_bounded(p.stdout, limit, deadline)
-            p.wait(timeout=max(0.0, deadline-time.monotonic()))
-        except subprocess.TimeoutExpired as e:
-            _kill_wait(p); raise Problem(503,cfg.ERR_DOCKER_UNAVAILABLE) from e
-        except Problem:
-            _kill_wait(p); raise
-        except OSError as e:
-            _kill_wait(p); raise Problem(503,cfg.ERR_DOCKER_UNAVAILABLE) from e
-    finally:
-        try: p.stdout.close()
-        except OSError: pass
-    if p.returncode: raise Problem(503,cfg.ERR_DOCKER_FAILED)
+        result=subprocess.run(
+            ['docker',*args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if logs else subprocess.PIPE,
+            timeout=30,
+            check=True,
+        )
+    except subprocess.CalledProcessError as e:
+        raise Problem(503, cfg.ERR_DOCKER_FAILED) from e
+    except subprocess.TimeoutExpired as e:
+        raise Problem(503, cfg.ERR_DOCKER_UNAVAILABLE) from e
+    except OSError as e:
+        raise Problem(503, cfg.ERR_DOCKER_UNAVAILABLE) from e
+    out=result.stdout or b''
+    if len(out) > limit:
+        raise Problem(503, cfg.ERR_OUTPUT_LIMIT.format(limit=limit))
     return out.decode('utf-8','replace')
 
 # Read only a bounded suffix of the miner's active DEBUG log.
-FILE_LOG = r"""import os,sys,json,re
-logdir='/usr/src/app/logs'
-path=os.environ.get('MINER_LOG_PATH','')
-if not path:
- try:
-  candidates=[e.name for e in os.scandir(logdir)
-   if e.is_file(follow_symlinks=False) and e.name.endswith('.log') and not re.search(r'\.log\.\d{4}-\d{2}-\d{2}$',e.name)]
-  for name in ('miner.log','debug.log'):
-   if name in candidates: path=os.path.join(logdir,name); break
-  if not path and candidates: path=os.path.join(logdir,sorted(candidates)[0])
- except OSError:
-  pass
-if not path: path=os.path.join(logdir,'miner.log')
-count=int(sys.argv[1]); limit=1024*1024
+FILE_LOG = (
+ r'''import os,sys,json,re
+''' + LOG_PATH + r'''count=int(sys.argv[1]); limit=1024*1024
 try:
  with open(path,'rb') as f:
   f.seek(0,2); size=f.tell(); start=max(0,size-limit); f.seek(start); data=f.read(limit)
@@ -756,126 +803,5 @@ if start:
  pos=data.find(b'\n'); data=data[pos+1:] if pos>=0 else b''
 lines=data.decode('utf-8','replace').splitlines()
 print(json.dumps({'logs':'\n'.join(lines[-count:]),'truncated':start>0 and len(lines)<count},ensure_ascii=False))
-"""
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self,*args): pass
-    def setup(self):
-        super().setup(); self.connection.settimeout(30)
-    def respond(self,status,obj):
-        body=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status)
-        self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(body)))
-        self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(body)
-    def body(self, max_size=16384):
-        try: size=int(self.headers.get('Content-Length','0'))
-        except ValueError: raise Problem(400,cfg.ERR_INVALID_CONTENT_LENGTH)
-        if size<1 or size>max_size: raise Problem(400,cfg.ERR_JSON_BODY)
-        try: obj=json.loads(self.rfile.read(size))
-        except (ValueError,UnicodeError): raise Problem(400,cfg.ERR_INVALID_JSON)
-        if not isinstance(obj,dict): raise Problem(400,cfg.ERR_EXPECTED_OBJECT)
-        return obj
-    def handle_request(self):
-        u=urlsplit(self.path); parts=[unquote(x) for x in u.path.strip('/').split('/')]; method=self.command
-        from bot import profiles
-        if parts==['v1','profiles','status'] and method=='GET': return 200,{'active':profiles.active_id(),'date_migration_open':profiles.dates_migration_open()}
-        if parts==['v1','profiles'] and method=='GET': return 200,profiles.list_profiles()
-        if parts==['v1','profiles'] and method=='POST':
-            body=self.body()
-            if set(body)!={'name'}: raise Problem(400,cfg.ERR_PROFILE_NAME_REQUIRED)
-            if not profile_matches(profiles.active_id(), self.headers.get('X-Profile-Id')):
-                raise Problem(409,PROFILE_MISMATCH_MSG)
-            return 201,profiles.create(body['name'])
-        if len(parts) in (3,4) and parts[:2]==['v1','profiles']:
-            if not parts[2].isascii() or not parts[2].isdigit(): raise Problem(400,cfg.ERR_INVALID_PROFILE)
-            pid=int(parts[2])
-            if len(parts)==4 and parts[3]=='activate' and method=='POST':
-                if not profile_matches(profiles.active_id(), self.headers.get('X-Profile-Id')):
-                    raise Problem(409,PROFILE_MISMATCH_MSG)
-                return 200,profiles.switch(pid)
-            if len(parts)==3 and method=='PATCH':
-                body=self.body()
-                if set(body)!={'name'}: raise Problem(400,cfg.ERR_PROFILE_NAME_REQUIRED)
-                if not profile_matches(profiles.active_id(), self.headers.get('X-Profile-Id')):
-                    raise Problem(409,PROFILE_MISMATCH_MSG)
-                return 200,profiles.rename(pid,body['name'])
-            if len(parts)==3 and method=='DELETE':
-                if not profile_matches(profiles.active_id(), self.headers.get('X-Profile-Id')):
-                    raise Problem(409,PROFILE_MISMATCH_MSG)
-                return 200,profiles.delete(pid)
-        # Old tabs or queued operations cannot change another active profile.
-        channel_mutation = method in ('POST','PUT','PATCH','DELETE') and (
-            parts[:2]==['v1','lists'] or parts[:2]==['v1','watches'] or
-            (parts[:2]==['v1','channels'] and (len(parts)<=3 or (len(parts)==4 and parts[3]=='notifications'))))
-        if channel_mutation and not profile_matches(profiles.active_id(), self.headers.get('X-Profile-Id')):
-            raise Problem(409,PROFILE_MISMATCH_MSG)
-        if parts==['v1','lists'] and method=='GET': return 200,{**lists_get(),'active':profiles.active_id(),'white_meta':white_dates_get()}
-        if parts==['v1','lists','white-dates'] and method=='POST': return 200,white_dates_import(self.body(1048576))
-        if parts==['v1','lists','import'] and method=='POST': return 200,lists_import(self.body())
-        if parts==['v1','online'] and method=='GET': return 200,online_status()
-        if len(parts)==3 and parts[:2]==['v1','lists'] and method=='PUT': return 200,lists_put(parts[2],self.body())
-        if parts==['v1','channels'] and method=='GET': return 200,{'channels':config()}
-        if parts==['v1','channels'] and method=='POST': return 201,config('add',payload=self.body())
-        if len(parts)==3 and parts[:2]==['v1','channels']:
-            name=parts[2]
-            if method=='PATCH': return 200,config('edit',name,self.body())
-            if method=='DELETE': return 200,config('delete',name)
-            if method=='GET':
-                name=login_value(name); matches=[x for x in config() if x['login']==name]
-                if not matches: raise Problem(404,cfg.ERR_CHANNEL_NOT_FOUND)
-                data=snapshots(name)
-                return 200,{'channel':matches[0],'snapshot':data[0] if data else None}
-        if parts==['v1','snapshots'] and method=='GET': return 200,{'channels':snapshots()}
-        if parts==['v1','archives'] and method=='GET': return 200,archives_list()
-        if parts==['v1','archives','prepare'] and method=='POST': return 200,archives_prepare()
-        if parts==['v1','archives','delete'] and method=='POST': return 202,archives_delete(self.body())
-        if parts==['v1','settings'] and method=='GET': return 200,settings()
-        if parts==['v1','settings'] and method=='PATCH': return 200,settings(self.body())
-        if parts==['v1','refresh'] and method=='POST': return 202,refresh()
-        if parts==['v1','diagnostics'] and method=='GET': return 200,diagnostics()
-        if len(parts)==4 and parts[:2]==['v1','channels'] and parts[3]=='notifications':
-            if method=='GET': return 200,channel_options(parts[2])
-            if method=='PATCH': return 200,channel_options(parts[2],self.body())
-        if len(parts)==4 and parts[:2]==['v1','watches']:
-            if method=='PUT':
-                body=self.body()
-                if set(body)!={'enabled'}: raise Problem(400,cfg.ERR_EXPECTED_ENABLED)
-                return 200,watches_update(parts[2],parts[3],body['enabled'])
-            if method=='DELETE': return 200,watches_update(parts[2],parts[3],False)
-        if len(parts)==3 and parts[:2]==['v1','watches'] and method=='DELETE': return 200,clear_watches(parts[2])
-        if parts==['v1','watches'] and method=='GET':
-            data=snapshots(); return 200,{'channels':[{'id':x['id'],'login':x['login'],'alerts':x['alerts'],'rewards':[r for r in x['rewards'] if r['tracked']]} for x in data if any(r['tracked'] for r in x['rewards'])]}
-        if parts==['v1','miner','restart'] and method=='POST':
-            docker('restart','--time','20',MINER); return 200,{'ok':True}
-        if parts==['v1','miner','logs'] and method=='GET':
-            q=parse_qs(u.query); v=q.get('lines',['100'])
-            if len(v)!=1 or not v[0].isascii() or not v[0].isdigit() or not 1<=int(v[0])<=2000: raise Problem(400,cfg.ERR_LINES_RANGE.format(max=2000))
-            sources=q.get('source',['docker'])
-            if len(sources)!=1 or sources[0] not in ('docker','file'): raise Problem(400,cfg.ERR_LOG_SOURCE)
-            # Logs may contain secrets. Access is only through the API key.
-            if sources[0]=='file':
-                try: result=json.loads(docker('exec',MINER,'python','-c',FILE_LOG,v[0]))
-                except (ValueError,TypeError): raise Problem(503,cfg.ERR_INVALID_LOG_RESPONSE)
-                return 200,{'source':'file','lines':int(v[0]),**result}
-            return 200,{'source':'docker','lines':int(v[0]),'logs':docker('logs','--tail',v[0],MINER,logs=True)}
-        raise Problem(404,cfg.ERR_ENDPOINT_NOT_FOUND)
-    def dispatch(self):
-        try:
-            # Single auth gate: validate X-API-Key before importing profiles or
-            # touching profile lock/recovery, so unauthenticated requests have no side effects.
-            if not hmac.compare_digest(self.headers.get('X-API-Key','').encode(),KEY.encode()): raise Problem(401,cfg.ERR_INVALID_API_KEY)
-            from bot import profiles
-            u=urlsplit(self.path); parts=[unquote(x) for x in u.path.strip('/').split('/')]
-            if needs_profile_lock(self.command, parts):
-                with profiles.lock():
-                    profiles.recover()
-                    status,data=self.handle_request()
-            else:
-                status,data=self.handle_request()
-            self.respond(status,data)
-        except Problem as e: self.respond(e.status,{'error':e.msg})
-        except Exception as e:
-            traceback.print_exc(file=sys.stderr)
-            self.respond(500,{'error':cfg.ERR_INTERNAL.format(error_type=type(e).__name__)})
-    do_GET=do_POST=do_PUT=do_PATCH=do_DELETE=dispatch
-
-if __name__=='__main__':
-    ThreadingHTTPServer((cfg.API_HOST,cfg.API_PORT),Handler).serve_forever()
+'''
+)

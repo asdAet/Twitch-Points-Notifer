@@ -1,17 +1,19 @@
 """Текущее состояние, настройки и очередь уведомлений; SQLite WAL."""
+import math
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-import config as cfg
+from app import config as cfg
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, login TEXT NOT NULL COLLATE NOCASE, balance INTEGER, balance_at TEXT, rewards_at TEXT, alerts INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS rewards (channel_id TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, cost INTEGER NOT NULL, enabled INTEGER NOT NULL, present INTEGER NOT NULL DEFAULT 1, paused INTEGER NOT NULL DEFAULT 0, in_stock INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(channel_id,id));
 CREATE TABLE IF NOT EXISTS watches (channel_id TEXT NOT NULL, reward_id TEXT NOT NULL, fired INTEGER NOT NULL DEFAULT 0, watch_token TEXT, state_initialized INTEGER NOT NULL DEFAULT 0, state_present INTEGER NOT NULL DEFAULT 0, state_enabled INTEGER NOT NULL DEFAULT 0, state_paused INTEGER NOT NULL DEFAULT 0, state_in_stock INTEGER NOT NULL DEFAULT 1, state_cost INTEGER, state_title TEXT, PRIMARY KEY(channel_id,reward_id));
-CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL, reward_id TEXT NOT NULL, message TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, kind TEXT NOT NULL DEFAULT 'ready');
+CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL, reward_id TEXT NOT NULL, message TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, kind TEXT NOT NULL DEFAULT 'ready', delivery_state TEXT NOT NULL DEFAULT 'pending', delivery_token TEXT, sending_since REAL);
 CREATE INDEX IF NOT EXISTS rewards_channel ON rewards(channel_id,present);
 CREATE TABLE IF NOT EXISTS channel_online (login TEXT PRIMARY KEY COLLATE NOCASE, state TEXT NOT NULL, observed_at TEXT, collected_at REAL);
 '''
@@ -40,6 +42,9 @@ class Storage:
                 ('outbox', 'watch_token', 'TEXT'),
                 ('outbox', 'event_token', 'TEXT'),
                 ('outbox', 'kind', "TEXT NOT NULL DEFAULT 'ready'"),
+                ('outbox', 'delivery_state', "TEXT NOT NULL DEFAULT 'pending'"),
+                ('outbox', 'delivery_token', 'TEXT'),
+                ('outbox', 'sending_since', 'REAL'),
                 ('channel_online', 'collected_at', 'REAL'),
             ]:
                 columns = {
@@ -78,6 +83,12 @@ class Storage:
             raise
         finally:
             c.close()
+    @contextmanager
+    def tx(self):
+        """Соединение с явным BEGIN IMMEDIATE для read-modify-write."""
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            yield c
     @staticmethod
     def get(c, key, default=''):
         r=c.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
@@ -85,6 +96,28 @@ class Storage:
     @staticmethod
     def put(c,key,val):
         c.execute('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',(key,str(val)))
+    @staticmethod
+    def stale_after(interval):
+        """Unified heartbeat threshold; capped so a huge interval cannot hide a hang."""
+        return max(90, min(2 * interval + 30, 86400))
+
+    @staticmethod
+    def heartbeat(c):
+        """Return (heartbeat, interval) or raise ValueError for an unusable heartbeat."""
+        try:
+            interval = int(Storage.get(c, 'interval', str(cfg.DEFAULT_INTERVAL_SECONDS)))
+        except (ValueError, TypeError, OverflowError):
+            interval = cfg.DEFAULT_INTERVAL_SECONDS
+        if not 1 <= interval <= 999999999:
+            interval = cfg.DEFAULT_INTERVAL_SECONDS
+        try:
+            hb = float(Storage.get(c, 'heartbeat', '0'))
+        except (ValueError, TypeError, OverflowError) as e:
+            raise ValueError('invalid heartbeat') from e
+        if not math.isfinite(hb) or hb <= 0:
+            raise ValueError('invalid heartbeat')
+        return hb, interval
+
     @staticmethod
     def online_ready(c, login):
         """Only accept a recent status while the log collector is current."""
@@ -94,22 +127,23 @@ class Storage:
             return False
         try:
             now = time.time()
-            heartbeat = float(Storage.get(c, 'heartbeat', '0'))
-            interval = int(Storage.get(c, 'interval', str(cfg.DEFAULT_INTERVAL_SECONDS)))
-            stale_after = max(
-                60,
-                2 * interval + 30
-            )
-            if not 0 <= now - heartbeat < stale_after:
+            hb, interval = Storage.heartbeat(c)
+            stale_after = Storage.stale_after(interval)
+            if not 0 <= now - hb < stale_after:
                 return False
-        except (ValueError, OverflowError):
+        except (TypeError, ValueError, OverflowError):
             return False
         row = c.execute(
             "SELECT state,collected_at FROM channel_online WHERE login=? COLLATE NOCASE",
             (login,)
         ).fetchone()
-        return bool(row and row['state'] == 'online' and row['collected_at'] is not None
-                    and 0 <= now - row['collected_at'] <= 3600)
+        if not row or row['state'] != 'online' or row['collected_at'] is None:
+            return False
+        try:
+            age = now - float(row['collected_at'])
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return math.isfinite(age) and 0 <= age <= 3600
 
     @staticmethod
     def reward_availability(present, enabled, paused, in_stock):
@@ -448,6 +482,70 @@ class Storage:
             (login,)
         )
         return len(rows)
+
+    @staticmethod
+    def claim_next(c, now, timeout):
+        """Claim the oldest pending notification, resetting stale claims first.
+
+        Returns a row dict with ``delivery_token`` or ``None``. Delivery is
+        at-least-once: a claim older than ``timeout`` becomes pending again.
+        """
+        c.execute(
+            "UPDATE outbox SET delivery_state='pending',delivery_token=NULL,"
+            "sending_since=NULL WHERE delivery_state='sending' "
+            "AND (sending_since IS NULL OR sending_since<?)",
+            (now - timeout,)
+        )
+        item = c.execute(
+            "SELECT * FROM outbox WHERE delivery_state='pending' ORDER BY id LIMIT 1"
+        ).fetchone()
+        if not item:
+            return None
+        Storage.evaluate(c, item['channel_id'])
+        item = c.execute(
+            "SELECT * FROM outbox WHERE id=? AND event_token=? "
+            "AND delivery_state='pending'",
+            (item['id'], item['event_token'])
+        ).fetchone()
+        if not item:
+            return None
+        token = secrets.token_hex(8)
+        claimed = c.execute(
+            "UPDATE outbox SET delivery_state='sending',delivery_token=?,"
+            "sending_since=? WHERE id=? AND event_token=? "
+            "AND delivery_state='pending'",
+            (token, now, item['id'], item['event_token'])
+        ).rowcount
+        if claimed != 1:
+            return None
+        item = dict(item)
+        item['delivery_state'] = 'sending'
+        item['delivery_token'] = token
+        item['sending_since'] = now
+        return item
+
+    @staticmethod
+    def release_claim(c, item):
+        """Return a failed send to the queue so the next loop retries it."""
+        return c.execute(
+            "UPDATE outbox SET delivery_state='pending',delivery_token=NULL,"
+            "sending_since=NULL WHERE id=? AND event_token=? "
+            "AND delivery_state='sending' AND delivery_token=?",
+            (item['id'], item['event_token'], item['delivery_token'])
+        ).rowcount
+
+    @staticmethod
+    def confirm_delivery(c, item):
+        """Remove a claimed row after a successful send; False if the claim is gone."""
+        current = c.execute(
+            "SELECT * FROM outbox WHERE id=? AND event_token=? "
+            "AND delivery_state='sending' AND delivery_token=?",
+            (item['id'], item['event_token'], item['delivery_token'])
+        ).fetchone()
+        if not current:
+            return False
+        Storage.delivered(c, current)
+        return True
 
     @staticmethod
     def delivered(c, item):

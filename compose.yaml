@@ -1,6 +1,6 @@
 services:
   twitch-points-bot:
-    command: ["python", "-u", "api_supervisor.py"]
+    command: ["python", "-u", "-m", "app.bootstrap.supervisor"]
     build: .
     restart: unless-stopped
 
@@ -15,14 +15,10 @@ services:
     volumes:
       - /root/twitch_farmer/run.py:/miner-config/run.py
       - ./data:/data
-      - /var/run/docker.sock:/var/run/docker.sock
       # Код монтируется с хоста: обновление Python-кода = пересоздать контейнер, без пересборки образа.
-      - ./config.py:/app/config.py:ro
-      - ./bot:/app/bot:ro
-      - ./collector.py:/app/collector.py:ro
-      - ./start.py:/app/start.py:ro
-      - ./miner_api.py:/app/miner_api.py:ro
-      - ./api_supervisor.py:/app/api_supervisor.py:ro
+      - ./app:/app/app:ro
+      # Docker-доступ ограничивается правами на сокет на хосте (docker group/ACL).
+      - /var/run/docker.sock:/var/run/docker.sock
 
     read_only: true
 

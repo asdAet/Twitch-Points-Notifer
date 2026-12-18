@@ -2,7 +2,7 @@
 import ast, json, re
 from datetime import datetime
 
-import config as cfg
+from app import config as cfg
 
 STAMP = re.compile(r'^(\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})')
 LOGIN = re.compile(r'^[a-zA-Z0-9_]{1,25}$')
@@ -54,6 +54,14 @@ def parse(line):
         return None
     return None
 
+def _accept(old_stamp, stamp):
+    """События без метки времени не должны затирать состояние с меткой."""
+    if not old_stamp:
+        return True
+    if not stamp:
+        return False
+    return stamp >= old_stamp
+
 def apply(c, event):
     typ,cid,*rest=event
     if typ=='snapshot':
@@ -63,9 +71,9 @@ def apply(c, event):
             c.execute('INSERT INTO channels(id,login,balance,balance_at,rewards_at) VALUES(?,?,?,?,?)',(cid,login,balance,stamp,stamp))
         else:
             c.execute('UPDATE channels SET login=? WHERE id=?',(login,cid))
-            if not old['balance_at'] or not stamp or stamp>=old['balance_at']:
+            if _accept(old['balance_at'],stamp):
                 c.execute('UPDATE channels SET balance=?,balance_at=? WHERE id=?',(balance,stamp,cid))
-        if old is None or not old['rewards_at'] or not stamp or stamp>=old['rewards_at']:
+        if old is None or _accept(old['rewards_at'],stamp):
             c.execute('UPDATE rewards SET present=0 WHERE channel_id=?',(cid,))
             c.executemany('''INSERT INTO rewards(channel_id,id,title,cost,enabled,present,paused,in_stock) VALUES(?,?,?,?,?,1,?,?)
                  ON CONFLICT(channel_id,id) DO UPDATE SET title=excluded.title,cost=excluded.cost,enabled=excluded.enabled,paused=excluded.paused,in_stock=excluded.in_stock,present=1''',
@@ -77,5 +85,5 @@ def apply(c, event):
         old=c.execute('SELECT balance_at FROM channels WHERE id=?',(cid,)).fetchone()
         if old is None:
             c.execute('INSERT INTO channels(id,login,balance,balance_at) VALUES(?,?,?,?)',(cid,'',n,stamp))
-        elif not old['balance_at'] or not stamp or stamp>=old['balance_at']:
+        elif _accept(old['balance_at'],stamp):
             c.execute('UPDATE channels SET balance=?,balance_at=? WHERE id=?',(n,stamp,cid))

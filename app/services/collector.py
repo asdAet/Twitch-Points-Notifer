@@ -1,10 +1,15 @@
 """Служба на хосте: только чтение файла в miner через docker exec."""
-import json, os, re, subprocess, sys, time
+import json, os, re, secrets, sqlite3, subprocess, sys, time, traceback
 from datetime import date, timedelta
 os.umask(0o077)
-from bot.storage import Storage
-from bot.parser import parse, apply
-import config as cfg
+from app.infrastructure.storage import Storage
+from app.domain.parser import parse, apply
+from app.infrastructure.miner_scripts import ARCHIVE_NAME, LOG_PATH
+from app import config as cfg
+
+# Bump when the delete/archive contract changes; miner service checks it before
+# asking the collector to delete anything.
+DELETE_PROTOCOL = 2
 
 DB=os.environ.get('BOT_DB',cfg.BOT_DB)
 MINER=os.environ.get('MINER_CONTAINER',cfg.MINER_CONTAINER)
@@ -13,20 +18,9 @@ try:
 except ValueError:
     LOG_RETENTION_DAYS=cfg.LOG_RETENTION_DAYS
 # Читаем целые строки, без записи лога на диск хоста. Смена inode/усечение сбрасывают offset.
-REMOTE=r'''import sys,json,os,base64,re,stat,datetime
-logdir='/usr/src/app/logs'
-path=os.environ.get('MINER_LOG_PATH','')
-if not path:
- try:
-  candidates=[e.name for e in os.scandir(logdir)
-   if e.is_file(follow_symlinks=False) and e.name.endswith('.log') and not re.search(r'\.log\.\d{4}-\d{2}-\d{2}$',e.name)]
-  for name in ('miner.log','debug.log'):
-   if name in candidates: path=os.path.join(logdir,name); break
-  if not path and candidates: path=os.path.join(logdir,sorted(candidates)[0])
- except OSError:
-  pass
-if not path: path=os.path.join(logdir,'miner.log')
-old=sys.argv[1]; offset=int(sys.argv[2]); limit=4*1024*1024; maxline=16*1024*1024
+REMOTE=(
+ r'''import sys,json,os,base64,re,stat,datetime
+''' + LOG_PATH + r'''old=sys.argv[1]; offset=int(sys.argv[2]); limit=4*1024*1024; maxline=16*1024*1024; chunk_size=1024*1024
 with open(path,'rb') as f:
  st=os.fstat(f.fileno()); ident=str(st.st_dev)+':'+str(st.st_ino)
  reset=(old!=ident or offset>st.st_size)
@@ -34,25 +28,37 @@ with open(path,'rb') as f:
  f.seek(offset); lines=[]; total=0; incomplete=False
  while total<limit:
   start=f.tell(); line=f.readline(maxline+1)
-  if len(line)>maxline: raise RuntimeError('line too large')
+  if len(line)>maxline:
+   # Слишком длинную строку отбрасываем до следующего \n кусками постоянного размера.
+   while True:
+    chunk=f.read(chunk_size)
+    if not chunk: break
+    cut=chunk.find(b'\n')
+    if cut>=0:
+     f.seek(f.tell()-(len(chunk)-cut-1))
+     break
+   continue
   if not line: break
   if not line.endswith(b'\n'): f.seek(start); incomplete=True; break
   lines.append(base64.b64encode(line).decode('ascii'));total+=len(line)
  archives=[]
- for entry in os.scandir(os.path.dirname(path)):
-  if not re.fullmatch(r'[A-Za-z0-9_.-]+\.log\.\d{4}-\d{2}-\d{2}',entry.name): continue
-  try:
-   datetime.date.fromisoformat(entry.name[-10:])
-   info=entry.stat(follow_symlinks=False)
-   if stat.S_ISREG(info.st_mode):
-    archives.append({
-     'name':entry.name,
-     'dev':info.st_dev,
-     'ino':info.st_ino,
-     'mtime':info.st_mtime_ns,
-     'size':info.st_size
-    })
-  except (OSError,ValueError): continue
+ try:
+  for entry in os.scandir(os.path.dirname(path)):
+   if not re.fullmatch(r'@ARCHIVE_NAME@',entry.name): continue
+   try:
+    datetime.date.fromisoformat(entry.name[-10:])
+    info=entry.stat(follow_symlinks=False)
+    if stat.S_ISREG(info.st_mode):
+     archives.append({
+      'name':entry.name,
+      'dev':info.st_dev,
+      'ino':info.st_ino,
+      'mtime':info.st_mtime_ns,
+      'size':info.st_size
+     })
+   except (OSError,ValueError): continue
+ except OSError:
+  archives=[]
  archives.sort(key=lambda x:x['name'])
  print(json.dumps({
   'reset':reset,
@@ -64,6 +70,7 @@ with open(path,'rb') as f:
   'archive':bool(archives),
   'archive_entries':archives
  }))'''
+).replace('@ARCHIVE_NAME@', ARCHIVE_NAME)
 def stream_event(line):
     # Passive extraction from an existing successful miner query, never a Twitch request.
     if 'VideoPlayerStreamInfoOverlayChannel' not in line or 'Data: ' not in line or ', Status code: 200, Content: ' not in line:
@@ -83,12 +90,23 @@ def stream_event(line):
     except (ValueError,TypeError,KeyError,AttributeError,SyntaxError,RecursionError):
         return None
 
+def _docker_run(args, input_bytes=None, timeout=60):
+    # Docker-доступ ограничивается правами на docker.sock на хосте.
+    result=subprocess.run(
+        ['docker',*args],
+        input=input_bytes,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        check=True,
+    )
+    return result.stdout
+
 def scan(db):
     with db.db() as c:
         ident=db.get(c,'source_id'); offset=db.get(c,'source_offset','0')
     try:
-        p=subprocess.run(['docker','exec',MINER,'python','-c',REMOTE,ident,offset],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=60,check=True)
-        batch=json.loads(p.stdout)
+        batch=json.loads(_docker_run(['exec',MINER,'python','-c',REMOTE,ident,offset]))
         session=batch.get('session')
         import base64, re
         events=[]; online=[]; bad=0
@@ -137,9 +155,22 @@ def scan(db):
             # Publish the current source state before evaluating online eligibility.
             db.put(c,'caught_up',int(batch['eof']))
             db.put(c,'source_status','ok'); db.put(c,'heartbeat',time.time())
-            # Evaluate only once the current backlog is caught up: never alert for stale history.
+            # Evaluate once the backlog is caught up, or when a continuous backlog
+            # persists too long: otherwise a fast-growing log starves evaluation.
+            now=time.time(); backlogged=False
             if batch['eof']:
-                db.process_reward_events(c)
+                db.put(c,'backlog_since','')
+            else:
+                since=db.get(c,'backlog_since','')
+                if not since:
+                    since=str(now); db.put(c,'backlog_since',since)
+                try: backlogged=now-float(since)>=30
+                except ValueError:
+                    # Испорченное значение не должно блокировать оценку навсегда.
+                    since=str(now); db.put(c,'backlog_since',since); backlogged=False
+            # Availability/price notifications progress even while catching up.
+            db.process_reward_events(c)
+            if batch['eof'] or backlogged:
                 for row in c.execute('SELECT DISTINCT channel_id FROM watches').fetchall(): db.evaluate(c,row[0])
             db.put(c,'source_id',batch['id']); db.put(c,'source_offset',batch['offset']); db.put(c,'caught_up',int(batch['eof'])); db.put(c,'total_events',int(db.get(c,'total_events','0'))+len(events))
             db.put(c,'archive_present',int(batch['archive'])); db.put(c,'archive_entries',json.dumps(batch.get('archive_entries',[]))); db.put(c,'source_status','ok'); db.put(c,'heartbeat',time.time()); db.put(c,'last_check',time.strftime('%Y-%m-%d %H:%M:%S'))
@@ -149,15 +180,16 @@ def scan(db):
             if bad: db.put(c,'parse_errors',int(db.get(c,'parse_errors','0'))+bad)
             db.put(c,'last_scan_count',len(events)); db.put(c,'scan_seq',int(db.get(c,'scan_seq','0'))+1)
         return batch['eof']
-    except (subprocess.SubprocessError,OSError,ValueError,KeyError,TypeError) as exc:
+    except (subprocess.SubprocessError,OSError,ValueError,KeyError,TypeError,sqlite3.Error) as exc:
         with db.db() as c:
             db.put(c,'online_source_ok','0'); db.put(c,'source_status',cfg.SOURCE_READ_ERROR); db.put(c,'heartbeat',time.time())
             db.put(c,'last_check',time.strftime('%Y-%m-%d %H:%M:%S'))
             db.put(c,'scan_seq',int(db.get(c,'scan_seq','0'))+1)
         return True
 
-DELETE_SCRIPT = r"""import sys,json,os,re,stat,datetime
-root='/usr/src/app/logs'
+DELETE_SCRIPT = (
+ r'''import sys,json,os,re,stat,datetime
+''' + LOG_PATH + r'''root=os.path.dirname(path) or logdir
 items=json.load(sys.stdin)
 deleted=0
 skipped=0
@@ -166,7 +198,7 @@ for item in items:
  try:
   name=item['name']
   if not isinstance(name,str) or not re.fullmatch(
-   r'[A-Za-z0-9_.-]+\.log\.\d{4}-\d{2}-\d{2}',name
+   r'@ARCHIVE_NAME@',name
   ):
    skipped+=1
    continue
@@ -190,52 +222,58 @@ for item in items:
   skipped+=1
 
 print(json.dumps({'deleted':deleted,'skipped':skipped}))
-"""
+'''
+).replace('@ARCHIVE_NAME@', ARCHIVE_NAME)
 
 def delete_archive(db):
     # Удаляем только файлы из подтверждённого списка.
     with db.db() as c:
         payload=db.get(c,'archive_delete_payload','[]')
         requested_by=db.get(c,'delete_result','')
+        token=db.get(c,'delete_request_token','')
 
     try:
         items=json.loads(payload)
         if not isinstance(items,list) or not items:
             raise ValueError('empty')
 
-        result=subprocess.run(
-            ['docker','exec','-i',MINER,'python','-c',DELETE_SCRIPT],
-            input=payload.encode('utf-8'),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=60,
-            check=True,
-        )
-        outcome=json.loads(result.stdout)
+        outcome=json.loads(_docker_run(
+            ['exec','-i',MINER,'python','-c',DELETE_SCRIPT],
+            input_bytes=payload.encode('utf-8'),
+        ))
         auto=str(requested_by).startswith(cfg.AUTO_CLEAN_PREFIX)
         message=cfg.archives_deleted(outcome['deleted'], outcome['skipped'], auto)
     except (
-        subprocess.SubprocessError,
-        OSError,ValueError,TypeError,KeyError
+        subprocess.SubprocessError,OSError,ValueError,TypeError,KeyError
     ):
         message=cfg.archives_delete_failed(str(requested_by).startswith(cfg.AUTO_CLEAN_PREFIX))
 
+    # Пока шёл docker exec, запрос мог быть заменён новым: фиксируем результат
+    # только для того запроса, который реально выполняли.
     with db.db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        if db.get(c,'delete_requested','0') != '1': return
+        if db.get(c,'delete_request_token','') != token: return
+        if db.get(c,'archive_delete_payload','[]') != payload: return
         db.put(c,'delete_requested','0')
         db.put(c,'archive_delete_payload','[]')
         db.put(c,'delete_result',message)
         db.put(c,'refresh_request',time.time_ns())
+        db.put(c,'delete_request_token','')
 
 def _archive_date(name):
-    m=re.fullmatch(r'[A-Za-z0-9_.-]+\.log\.(\d{4}-\d{2}-\d{2})', str(name or ''))
-    if not m: return None
-    try: return date.fromisoformat(m.group(1))
+    value=str(name or '')
+    if not re.fullmatch(ARCHIVE_NAME, value): return None
+    try: return date.fromisoformat(value[-10:])
     except ValueError: return None
 
 def maybe_queue_auto_delete(db):
     # Удаляем только старые датированные архивы; активный .log не трогаем.
+    # Все проверки и запись — в одной транзакции, иначе API/Telegram-запрос
+    # удаления может быть перезаписан устаревшим авто-запросом.
     if LOG_RETENTION_DAYS < 1: return
     with db.db() as c:
+        c.execute('BEGIN IMMEDIATE')
         if db.get(c,'delete_requested','0') == '1': return
         try: next_at=float(db.get(c,'auto_delete_next_at','0') or 0)
         except ValueError: next_at=0
@@ -249,29 +287,19 @@ def maybe_queue_auto_delete(db):
         if db.get(c,'source_status') != 'ok': return
         try: entries=json.loads(db.get(c,'archive_entries','[]'))
         except ValueError: return
-    if not isinstance(entries,list) or not entries: return
-    cutoff=date.today()-timedelta(days=LOG_RETENTION_DAYS)
-    old=[]
-    for e in entries:
-        if not isinstance(e,dict): continue
-        d=_archive_date(e.get('name'))
-        if d is None or d >= cutoff: continue
-        if any(type(e.get(k)) is not int or e[k]<0 for k in ('dev','ino','mtime','size')): continue
-        old.append(e)
-    if not old: return
-    with db.db() as c:
-        if db.get(c,'delete_requested','0') == '1': return
-        try: next_at=float(db.get(c,'auto_delete_next_at','0') or 0)
-        except ValueError: next_at=0
-        if next_at > time.time(): return
-        try: confirm=json.loads(db.get(c,'api_archive_confirm','{}'))
-        except ValueError: confirm={}
-        if isinstance(confirm,dict):
-            exp=confirm.get('expires',0)
-            if isinstance(exp,(int,float)) and exp>time.time() and confirm.get('token'):
-                return
+        if not isinstance(entries,list) or not entries: return
+        cutoff=date.today()-timedelta(days=LOG_RETENTION_DAYS)
+        old=[]
+        for e in entries:
+            if not isinstance(e,dict): continue
+            d=_archive_date(e.get('name'))
+            if d is None or d >= cutoff: continue
+            if any(type(e.get(k)) is not int or e[k]<0 for k in ('dev','ino','mtime','size')): continue
+            old.append(e)
+        if not old: return
         db.put(c,'archive_delete_payload',json.dumps(old))
         db.put(c,'delete_requested','1')
+        db.put(c,'delete_request_token',secrets.token_hex(16))
         db.put(c,'delete_result',cfg.AUTO_DELETE_REQUESTED.format(count=len(old)))
         db.put(c,'auto_delete_next_at',str(time.time()+1800))
 
@@ -288,7 +316,8 @@ def main():
                 if not caught_up: last=0
                 else: maybe_queue_auto_delete(db)
             time.sleep(.5)
-        except Exception:
-            print(cfg.COLLECTOR_ERROR_LOG,file=sys.stderr,flush=True)
+        except Exception as exc:
+            print(cfg.COLLECTOR_ERROR_LOG, type(exc).__name__, file=sys.stderr, flush=True)
+            traceback.print_exc(file=sys.stderr)
             time.sleep(5)
 if __name__=='__main__': main()
