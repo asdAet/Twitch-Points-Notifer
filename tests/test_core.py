@@ -295,10 +295,14 @@ class TelegramErrorHandlerTests(unittest.TestCase):
         body = handler.group(1)
         self.assertIn('logging.error(cfg.LOG_TELEGRAM_HANDLER_ERROR,exc_info=error)', body,
                       'unhandled Telegram errors must log the traceback')
-        self.assertIn('cfg.GENERIC_ERROR_REASON.format(reason=', body,
+        self.assertIn('ui.error_report(error)', body,
                       'reply must name the failure reason')
-        self.assertIn('[:cfg.GENERIC_ERROR_REASON_MAX]', body,
-                      'reply reason must be truncated')
+        self.assertIn('ui.message_fits(text)', body,
+                      'the reply must respect the Bot API text limit')
+        self.assertIn('reply_document', body,
+                      'a reason longer than the limit must be delivered in full as a file')
+        self.assertNotIn('GENERIC_ERROR_REASON_MAX', body,
+                         'the reason must never be truncated')
 
 
 class ReadmeTopologyTests(unittest.TestCase):

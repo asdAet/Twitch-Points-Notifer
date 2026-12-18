@@ -13,6 +13,23 @@ DEFERRED_KEYS = (
     'await_profile_create', 'await_profile_rename',
 )
 MAX_CALLBACK_BYTES = 64
+MAX_MESSAGE_UNITS = 4096  # Bot API limit: UTF-16 code units per message
+
+
+def error_report(error):
+    """Full description of an unhandled handler error: class and message.
+
+    Never truncated: the caller decides whether it fits a Telegram message.
+    """
+    return f'{type(error).__name__}: {error}'
+
+
+def message_fits(text):
+    """True when ``text`` fits one Telegram message.
+
+    Telegram counts UTF-16 code units, so astral characters (emoji) take two.
+    """
+    return len(text.encode('utf-16-le')) // 2 <= MAX_MESSAGE_UNITS
 
 
 class CallbackTooLong(ValueError):

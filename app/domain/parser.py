@@ -40,9 +40,9 @@ def parse(line):
                     if paused is None: paused=False
                     if in_stock is None: in_stock=True
                     if type(paused) is not bool or type(in_stock) is not bool: return None
-                    rewards.append((str(rid),title[:500],cost,int(enabled),int(paused),int(in_stock)))
+                    rewards.append((str(rid),title,cost,int(enabled),int(paused),int(in_stock)))
                 else:
-                    rewards.append((str(rid),title[:500],cost,int(enabled)))
+                    rewards.append((str(rid),title,cost,int(enabled)))
             return ('snapshot',str(cid),login.lower(),balance,rewards,stamp)
         if 'Received: ' in line and 'community-points-user-v1.' in line:
             outer=json.loads(line.split('Received: ',1)[1]); inner=json.loads(outer['data']['message'])

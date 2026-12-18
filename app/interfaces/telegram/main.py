@@ -1,5 +1,5 @@
 """Telegram-интерфейс. Доступ ограничен одним Telegram user ID."""
-import asyncio, os, time, logging, json, secrets, re, fcntl, sqlite3
+import asyncio, io, os, time, logging, json, secrets, re, fcntl, sqlite3, traceback
 from contextlib import asynccontextmanager
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, Update
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
@@ -682,7 +682,11 @@ async def text_handler(update,ctx):
             except miner.Problem as e:
                 errors.append(f'{name}: {e.msg}')
         message=cfg.LIST_ADDED.format(kind=kind,count=len(done))
-        if errors: message+=cfg.LIST_ERRORS_HEADER+'\n'.join(errors[:cfg.MAX_LIST_ERRORS])
+        if errors:
+            shown=errors[:cfg.MAX_LIST_ERRORS]
+            message+=cfg.LIST_ERRORS_HEADER+'\n'.join(shown)
+            if len(errors)>len(shown):
+                message+=cfg.LIST_ERRORS_MORE.format(count=len(errors)-len(shown))
         await update.message.reply_text(message)
         return
     if not ctx.user_data.get('await_interval'): return
@@ -743,12 +747,20 @@ async def error_handler(update, context):
     error=context.error
     logging.error(cfg.LOG_TELEGRAM_HANDLER_ERROR,exc_info=error)
     if not (update and allowed(update) and update.effective_message): return
-    text=cfg.GENERIC_ERROR
-    if error is not None:
-        reason=f'{type(error).__name__}: {error}'.replace('\n',' ').strip()
-        text=cfg.GENERIC_ERROR_REASON.format(reason=reason[:cfg.GENERIC_ERROR_REASON_MAX])
-    try: await update.effective_message.reply_text(text)
-    except TelegramError: pass
+    message=update.effective_message
+    try:
+        if error is None:
+            await message.reply_text(cfg.GENERIC_ERROR); return
+        report=ui.error_report(error)
+        text=cfg.GENERIC_ERROR_REASON.format(reason=report)
+        if ui.message_fits(text):
+            await message.reply_text(text); return
+        # Telegram rejects longer messages; the report is never cut, it is attached.
+        await message.reply_text(cfg.GENERIC_ERROR_ATTACHED)
+        details=''.join(traceback.format_exception(error)).encode('utf-8')
+        await message.reply_document(io.BytesIO(details),filename='error.txt')
+    except TelegramError as reply_error:
+        logging.warning(cfg.LOG_TELEGRAM_REPLY_FAILED,exc_info=reply_error)
 
 @asynccontextmanager
 async def _serialized():

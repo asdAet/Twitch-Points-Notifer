@@ -19,6 +19,26 @@ from app.interfaces.telegram import archives, ui
 from app.infrastructure.storage import Storage
 
 
+class ErrorReportTests(unittest.TestCase):
+    def test_error_report_keeps_the_full_message(self):
+        text = 'first line\nsecond line\n' + 'x' * 5000
+        report = ui.error_report(ValueError(text))
+        self.assertEqual(report, 'ValueError: ' + text)
+        self.assertIn('second line', report)
+        self.assertGreater(len(report), ui.MAX_MESSAGE_UNITS)
+
+    def test_error_report_names_the_exception_class(self):
+        self.assertEqual(ui.error_report(KeyError('x')), "KeyError: 'x'")
+        self.assertEqual(ui.error_report(ValueError()), 'ValueError: ')
+
+    def test_message_fits_counts_utf16_units(self):
+        self.assertTrue(ui.message_fits('x' * ui.MAX_MESSAGE_UNITS))
+        self.assertFalse(ui.message_fits('x' * (ui.MAX_MESSAGE_UNITS + 1)))
+        # Telegram counts UTF-16 code units: an emoji takes two.
+        self.assertTrue(ui.message_fits('😀' * (ui.MAX_MESSAGE_UNITS // 2)))
+        self.assertFalse(ui.message_fits('😀' * (ui.MAX_MESSAGE_UNITS // 2) + 'x'))
+
+
 class HeartbeatTests(unittest.TestCase):
     def test_stale_after_threshold_and_cap(self):
         self.assertEqual(Storage.stale_after(2), 90)
