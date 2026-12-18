@@ -552,13 +552,11 @@ textarea{min-height:100px;resize:vertical;line-height:1.45}
 .delete:hover:not(:disabled){background:var(--danger-soft);color:#ffd1cc}
 
 /* Tabs */
-.tabs{display:flex;width:100%;box-sizing:border-box;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;gap:4px;background:var(--bg-subtle);border:1px solid var(--border);border-radius:10px;padding:4px;margin-bottom:14px;flex:none;position:sticky;top:-12px;z-index:2}
+.tabs{display:flex;width:100%;box-sizing:border-box;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;gap:4px;background:var(--bg-subtle);border:1px solid var(--border);border-radius:10px;padding:4px;margin-bottom:14px;flex:none;position:sticky;top:-12px;z-index:2}
 .tabs button{flex:1 0 auto;white-space:nowrap;border:0;background:transparent;color:var(--text-muted);min-height:36px;border-radius:7px;font-size:12px;font-weight:600;padding:6px 10px;display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .tabs button:hover{color:var(--text);background:rgba(255,255,255,.04)}
 .tabs button[data-state=active]{background:var(--surface-3);color:var(--text);box-shadow:inset 0 0 0 1px #5a4a72}
 .tabs button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
-.tabs::-webkit-scrollbar{height:5px}
-.tabs::-webkit-scrollbar-thumb{background:#555;border-radius:4px}
 .tabs .ic{width:16px;height:16px}
 
 /* Shared surfaces / lists */
@@ -793,7 +791,7 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
 .api-alert-head{padding:12px 12px 10px;border-bottom:1px solid #2c2c32;flex:none;background:rgba(255,255,255,.01)}
 .api-alert-head h3{font-size:13px;line-height:1.3;color:var(--text);margin:0;font-weight:650}
 .api-alert-head p{font-size:12px;color:var(--text-muted);margin:4px 0 0;overflow-wrap:anywhere}
-.api-alert-settings-body{padding:4px 12px 12px;overflow:auto;min-height:0;scrollbar-width:thin;scrollbar-color:#5a5a63 transparent}
+.api-alert-settings-body{padding:4px 12px 12px;overflow:auto;min-height:0}
 .api-alert-group{margin-top:10px}
 .api-alert-group h4{margin:0 0 6px;font-size:11px;line-height:1.3;color:#c9a9ef;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
 .api-alert-check{display:flex;gap:9px;align-items:flex-start;margin:0;padding:6px 0;font-size:13px;color:var(--text);font-weight:500;line-height:1.35;cursor:pointer}
@@ -831,6 +829,10 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
 .profile-active{font-size:11px;color:#d2b8f5;font-weight:600}
 .profile-actions{display:flex;gap:6px}
 .profile-actions button{font-size:12px;min-height:36px}
+
+/* Hide visible scrollbars; wheel, touch, trackpad and keyboard scrolling remain enabled. */
+.panel *{scrollbar-width:none;-ms-overflow-style:none}
+.panel *::-webkit-scrollbar{display:none;width:0;height:0}
 
 /* Responsive */
 @container (max-width:760px){.api-alert-layout{grid-template-columns:minmax(165px,0.9fr) minmax(165px,1fr);grid-template-areas:'settings channels' 'settings rewards';grid-template-rows:minmax(200px,1fr) minmax(200px,1fr)}.api-alert-settings{grid-area:settings}.api-alert-channels{grid-area:channels}.api-alert-rewards{grid-area:rewards}.body-lists .api-alert-layout{flex:1 1 0;min-height:410px}.api-alert-card .api-list,.api-alert-card .api-rewards{max-height:400px}}
