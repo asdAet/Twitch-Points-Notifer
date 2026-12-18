@@ -8,14 +8,14 @@ services:
 
     environment:
       BOT_DB: /data/bot.sqlite3
-      MINER_CONTAINER: miner
+      MINER_CONTAINER: ${MINER_CONTAINER:-miner}
 
     ports:
       - "127.0.0.1:8765:8765"
     volumes:
-      - /root/twitch_farmer/run.py:/miner-config/run.py
+      - ${MINER_RUN_PY:-/root/twitch_farmer/run.py}:/miner-config/run.py
       - ./data:/data
-      # Код монтируется с хоста: обновление Python-кода = пересоздать контейнер, без пересборки образа.
+      # Код монтируется с хоста: после обновления Python-кода пересоздайте контейнер, пересборка образа не нужна.
       - ./app:/app/app:ro
       # Docker-доступ ограничивается правами на сокет на хосте (docker group/ACL).
       - /var/run/docker.sock:/var/run/docker.sock

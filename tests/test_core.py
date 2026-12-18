@@ -219,7 +219,8 @@ class DeploymentManifestTests(unittest.TestCase):
         self.assertIn('env_file: .env', compose)
         self.assertIn('127.0.0.1:8765:8765', compose)
         self.assertIn('BOT_DB: /data/bot.sqlite3', compose)
-        self.assertIn('MINER_CONTAINER: miner', compose)
+        self.assertIn('MINER_CONTAINER: ${MINER_CONTAINER:-miner}', compose)
+        self.assertIn('${MINER_RUN_PY:-/root/twitch_farmer/run.py}:/miner-config/run.py', compose)
         self.assertIn('/var/run/docker.sock:/var/run/docker.sock', compose)
         self.assertNotIn('docker-proxy', compose)
         self.assertNotIn('install.sh', compose)
@@ -312,10 +313,11 @@ class ReadmeTopologyTests(unittest.TestCase):
         with open(self.ROOT + '/README.md', encoding='utf-8') as f:
             readme = f.read()
         for needle in ('docker.sock', '127.0.0.1:8765',
-                       'X-Profile-Id', 'python3 -m unittest discover -s tests -v'):
+                       'X-Profile-Id', '.env.example',
+                       'python3 -m unittest discover -s tests -v'):
             with self.subTest(needle=needle):
                 self.assertIn(needle, readme)
-        for stale in ('.env.example', '/opt/twitch-log-bot', 'systemd',
+        for stale in ('exemple.env', '/opt/twitch-log-bot', 'systemd',
                       'python -m unittest tests/'):
             with self.subTest(stale=stale):
                 self.assertNotIn(stale, readme)
