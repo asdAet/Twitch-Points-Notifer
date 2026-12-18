@@ -893,7 +893,7 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
           _ = (0, g.useRef)(null),
           z = (0, g.useRef)(null);
 
-        function D(U, L = b) {
+        function D(U, L = b, free = false) {
           let _t = window.innerWidth,
             zt = window.innerHeight,
             Q = Math.min(300, Math.max(80, _t - 16)),
@@ -904,14 +904,14 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
           return {
             w: q,
             h: ya,
-            x: Math.max(8, Math.min(Number.isFinite(U.x) ? U.x : _t - q - 16, Math.max(8, _t - q - 8))),
-            y: Math.max(8, Math.min(Number.isFinite(U.y) ? U.y : zt - Vt - 16, Math.max(8, zt - Vt - 8)))
+            x: free ? (Number.isFinite(U.x) ? U.x : _t - q - 16) : Math.max(8, Math.min(Number.isFinite(U.x) ? U.x : _t - q - 16, Math.max(8, _t - q - 8))),
+            y: free ? (Number.isFinite(U.y) ? U.y : zt - Vt - 16) : Math.max(8, Math.min(Number.isFinite(U.y) ? U.y : zt - Vt - 16, Math.max(8, zt - Vt - 8)))
           }
         }
 
-        function H(U) {
+        function H(U, free = false) {
           let L = E.current;
-          L && (U = D(U), _.current = U, Object.assign(L.style, {
+          L && (U = D(U, b, free), _.current = U, Object.assign(L.style, {
             left: U.x + "px",
             top: U.y + "px",
             width: U.w + "px",
@@ -961,13 +961,14 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
             Q = {
               ...L.g
             };
-          if (L.mode === "move") Q.x += _t, Q.y += zt;
+          const free = L.mode === "move";
+          if (free) Q.x += _t, Q.y += zt;
           else if (L.mode === "resize-top-left") {
             let mt = Q.x + Q.w,
               q = Q.y + Q.h;
             Q.x = Math.max(8, Math.min(mt - Math.min(300, innerWidth - 16), Q.x + _t)), Q.y = Math.max(8, Math.min(q - Math.min(260, innerHeight - 16), Q.y + zt)), Q.w = mt - Q.x, Q.h = q - Q.y
           } else Q.w = Math.min(innerWidth - Q.x - 8, Q.w + _t), Q.h = Math.min(innerHeight - Q.y - 8, Q.h + zt);
-          H(Q)
+          H(Q, free)
         }
 
         function I() {

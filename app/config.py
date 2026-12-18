@@ -14,7 +14,7 @@ MINER_CONTAINER = 'miner'
 MINER_CONFIG = '/miner-config/run.py'
 
 # Срок хранения старых архивов лога майнера (0 — отключить).
-LOG_RETENTION_DAYS = 7
+LOG_RETENTION_DAYS = 1
 
 # HTTP API (слушает внутри контейнера; снаружи публикуется только localhost).
 API_HOST = '0.0.0.0'
