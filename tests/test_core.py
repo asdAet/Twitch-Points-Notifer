@@ -284,6 +284,23 @@ class UserscriptApiHostTests(unittest.TestCase):
             self.assertNotIn(forbidden, body)
 
 
+class TelegramErrorHandlerTests(unittest.TestCase):
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_error_handler_logs_traceback_and_reports_reason(self):
+        with open(self.ROOT + '/app/interfaces/telegram/main.py', encoding='utf-8') as f:
+            source = f.read()
+        handler = re.search(r'async def error_handler\(update, context\):(.*?)\n\n', source, re.S)
+        self.assertIsNotNone(handler, 'error_handler not found')
+        body = handler.group(1)
+        self.assertIn('logging.error(cfg.LOG_TELEGRAM_HANDLER_ERROR,exc_info=error)', body,
+                      'unhandled Telegram errors must log the traceback')
+        self.assertIn('cfg.GENERIC_ERROR_REASON.format(reason=', body,
+                      'reply must name the failure reason')
+        self.assertIn('[:cfg.GENERIC_ERROR_REASON_MAX]', body,
+                      'reply reason must be truncated')
+
+
 class ReadmeTopologyTests(unittest.TestCase):
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

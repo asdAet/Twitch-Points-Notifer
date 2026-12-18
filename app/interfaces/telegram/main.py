@@ -740,10 +740,15 @@ async def post_shutdown(app):
     except asyncio.CancelledError: pass
 
 async def error_handler(update, context):
-    logging.warning(cfg.LOG_TELEGRAM_HANDLER_ERROR)
-    if update and allowed(update) and update.effective_message:
-        try: await update.effective_message.reply_text(cfg.GENERIC_ERROR)
-        except TelegramError: pass
+    error=context.error
+    logging.error(cfg.LOG_TELEGRAM_HANDLER_ERROR,exc_info=error)
+    if not (update and allowed(update) and update.effective_message): return
+    text=cfg.GENERIC_ERROR
+    if error is not None:
+        reason=f'{type(error).__name__}: {error}'.replace('\n',' ').strip()
+        text=cfg.GENERIC_ERROR_REASON.format(reason=reason[:cfg.GENERIC_ERROR_REASON_MAX])
+    try: await update.effective_message.reply_text(text)
+    except TelegramError: pass
 
 @asynccontextmanager
 async def _serialized():
