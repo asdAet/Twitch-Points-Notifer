@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Watchlist
 // @namespace    twitch-watchlist-local
-// @version      1.8.1
+// @version      1.8.2
 // @description  Подсветка сохранённых каналов и удобное управление списком.
 // @match        https://www.twitch.tv/*
 // @match        https://twitch.tv/*
@@ -44,6 +44,7 @@
     D1();
     (() => {
       "use strict";
+      const TWH_VERSION = "1.8.2";
       if (document.getElementById("twh-host")) return;
       let t = "twh.nick.",
         e = "twh.black.nick.",
@@ -635,6 +636,27 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
 .debug-grid b{display:block;font-size:14px;overflow-wrap:anywhere}
 .debug-output{white-space:pre-wrap;overflow-wrap:anywhere;background:#141417;color:#d8d8de;border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px;font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;max-height:260px;overflow:auto}
 .log{min-height:100px}
+.debug-grid .debug-wide{grid-column:1/-1}
+.debug-details{margin-top:10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:#141417;overflow:hidden}
+.debug-details summary{cursor:pointer;padding:9px 10px;color:var(--text);font-size:12px;font-weight:600}
+.debug-details summary:hover{color:#d9c6ff}
+.debug-details .debug-output{border:0;border-top:1px solid var(--border);border-radius:0;max-height:320px}
+.debug-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0}
+.debug-toolbar label{display:flex;align-items:center;gap:6px;margin:0;font-size:12px;white-space:nowrap}
+.debug-toolbar .hint{margin:0}
+.debug-toolbar select{width:auto!important;min-width:130px;min-height:34px;padding:6px 8px;margin:0}
+.debug-requests{display:grid;border:1px solid var(--border);border-radius:var(--radius-sm);background:#141417;overflow-x:hidden;overflow-y:auto;max-height:320px}
+.debug-request{padding:9px 10px;border-bottom:1px solid #2a2a30;min-width:0}
+.debug-request:last-child{border-bottom:0}
+.debug-request-head{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.debug-method{flex:none;padding:0 5px;border:1px solid rgba(145,70,255,.25);border-radius:4px;background:var(--accent-soft);color:#d9c6ff;font:600 10px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.03em}
+.debug-path{flex:1 1 auto;min-width:0;margin:0;overflow-wrap:anywhere;color:var(--text);font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+.debug-status{flex:none;padding:2px 6px;border:1px solid var(--border);border-radius:999px;color:var(--text-muted);font-size:10px;font-weight:700;white-space:nowrap}
+.debug-status.ok{color:#8fdcae;border-color:rgba(69,191,120,.35);background:rgba(69,191,120,.08)}
+.debug-status.error{color:#ffb3ac;border-color:rgba(224,106,95,.4);background:rgba(224,106,95,.1)}
+.debug-request-meta{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:5px;color:var(--text-muted);font-size:10px;line-height:1.4}
+.debug-source{color:#c9adf7}
+.debug-request-error{margin-top:5px;color:#ffd1cc;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
 
 /* API / lists shared */
 .api-tab{min-width:0}
@@ -828,9 +850,41 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
         } catch (_) {
           E = `\u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0440\u043E\u0447\u0438\u0442\u0430\u0442\u044C: ${_.message}`
         }
-        return ["Twitch Watchlist 1.4.0 \u2014 \u0434\u0438\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0430", `\u0412\u0440\u0435\u043C\u044F: ${new Date().toISOString()}`, `\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430: ${location.origin+location.pathname}`, `\u0411\u0440\u0430\u0443\u0437\u0435\u0440: ${navigator.userAgent}`, `Whitelist: ${r.size}; blacklist: ${d.size}`, `\u041F\u043E\u0434\u0441\u0432\u0435\u0442\u043A\u0430: ${c.enabled?"\u0432\u043A\u043B":"\u0432\u044B\u043A\u043B"}, \u0447\u0430\u0442: ${c.chat?"\u0432\u043A\u043B":"\u0432\u044B\u043A\u043B"}`, `\u0421\u0442\u0438\u043B\u044C: ${E}; whitelist: ${JSON.stringify(c)}; blacklist: ${JSON.stringify(o)}`, `\u041C\u0435\u0442\u043A\u0438 \u0432 DOM: ${document.querySelectorAll(`[${yt}]`).length}`, `\u041C\u0443\u0442\u0430\u0446\u0438\u0439: ${T.mutations}; \u043A\u043E\u0440\u043D\u0435\u0439: ${T.roots}; \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E \u044D\u043B\u0435\u043C\u0435\u043D\u0442\u043E\u0432: ${T.scanned}`, `\u041F\u0430\u043A\u0435\u0442\u043E\u0432: ${T.runs}; \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439: ${T.lastMs.toFixed(1)} \u043C\u0441; \u043C\u0430\u043A\u0441\u0438\u043C\u0443\u043C: ${T.maxMs.toFixed(1)} \u043C\u0441; \u043E\u0447\u0435\u0440\u0435\u0434\u044C: ${tn.size+nl.length-xl}`, `\u041F\u043E\u0441\u0442\u0430\u0432\u043B\u0435\u043D\u043E \u043C\u0435\u0442\u043E\u043A: ${T.marked}; \u0441\u043D\u044F\u0442\u043E: ${T.unmarked}; \u043E\u0448\u0438\u0431\u043E\u043A: ${T.errors}`, `\u0417\u0430\u043F\u0443\u0441\u043A: ${T.started}`, `
-\u041B\u041E\u0413 (\u043C\u0430\u043A\u0441\u0438\u043C\u0443\u043C 250 \u0437\u0430\u043F\u0438\u0441\u0435\u0439)`, ...T.events.map(_ => `[${_.time}] ${_.kind}: ${_.message}`)].filter(Boolean).join(`
-`)
+        const lines = [
+          `Twitch Watchlist ${TWH_VERSION} — диагностика`,
+          `Время: ${new Date().toISOString()}`,
+          `Страница: ${location.origin+location.pathname}`,
+          `Браузер: ${navigator.userAgent}`,
+          `Whitelist: ${r.size}; blacklist: ${d.size}`,
+          `Подсветка: ${c.enabled?"вкл":"выкл"}, чат: ${c.chat?"вкл":"выкл"}`,
+          `Стиль: ${E}; whitelist: ${JSON.stringify(c)}; blacklist: ${JSON.stringify(o)}`,
+          `Метки в DOM: ${document.querySelectorAll(`[${yt}]`).length}`,
+          `Мутаций: ${T.mutations}; корней: ${T.roots}; проверено элементов: ${T.scanned}`,
+          `Пакетов: ${T.runs}; последний: ${T.lastMs.toFixed(1)} мс; максимум: ${T.maxMs.toFixed(1)} мс; очередь: ${tn.size+nl.length-xl}`,
+          `Поставлено меток: ${T.marked}; снято: ${T.unmarked}; ошибок: ${T.errors}`,
+          `Запуск: ${T.started}`
+        ];
+        try {
+          const info=apiIntegration.debugInfo(), stats=info.stats;
+          lines.push(
+            `Профиль: ${info.activeProfile===null?'не выбран':info.activeProfile}`,
+            `API: ${info.configured?'настроен':'не настроен'}; адрес: ${info.host}; синхронизация: ${info.syncBusy?'выполняется':info.sync}; ожидают отправки: ${info.pendingOps}`,
+            `Майнер: ${info.minerError||(info.minerCount===null?'нет данных':'каналов: '+info.minerCount)}; перезапуск: ${info.restart.required?(info.restart.logins.length?'нужен ('+info.restart.logins.join(', ')+')':'нужен'):'не требуется'}`,
+            `API-запросы: ${stats.total}; ошибок: ${stats.failures}; среднее: ${stats.avgMs} мс; максимум: ${stats.maxMs} мс`,
+            'ДИАГНОСТИКА БОТА:',
+            info.diagnostics?JSON.stringify(info.diagnostics,null,2):'не загружена',
+            `ЖУРНАЛ API-ЗАПРОСОВ (${info.requests.length})`
+          );
+          if(!info.requests.length)lines.push('Запросов не было.');
+          else lines.push(...info.requests.slice().reverse().map(item=>{
+            const status=item.ok?String(item.status??'OK'):(item.status&&(item.status<200||item.status>=300)?'HTTP '+item.status:'ошибка');
+            return `[${new Date(item.at).toISOString()}] ${item.source} ${item.method} ${item.path} → ${status} (${item.durationMs} мс)${item.profile?', профиль '+item.profile:''}${item.error?'; '+item.error:''}`;
+          }));
+        } catch (error) {
+          lines.push(`Отладочные данные API недоступны: ${String(error&&error.message||error)}`);
+        }
+        lines.push('', 'ЛОГ (максимум 250 записей)', ...T.events.map(event=>`[${event.time}] ${event.kind}: ${event.message}`));
+        return lines.filter(Boolean).join('\n');
       }
       let Hi = "twh.panel.geometry";
 
@@ -927,20 +981,6 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
           }
         }
 
-        function bt() {
-          H({
-            w: 440,
-            h: 560,
-            x: (innerWidth - 440) / 2,
-            y: (innerHeight - 560) / 2
-          });
-          try {
-            GM_setValue(Hi, _.current)
-          } catch (U) {
-            m("\u0421\u0431\u0440\u043E\u0441 \u043F\u0430\u043D\u0435\u043B\u0438", U)
-          }
-        }
-
         function fe(U) {
           let L = 10;
           if (!["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(U.key)) return;
@@ -960,7 +1000,6 @@ input[type=range]{display:block;width:100%;height:32px;margin:4px 0;accent-color
           start: J,
           move: ot,
           stop: I,
-          reset: bt,
           keyResize: fe
         }
       }
@@ -1461,26 +1500,92 @@ example_channel`,
         return cur.required&&cur.logins.includes(String(login||'').toLowerCase());
       }
       function getApiConfig(){ return GM_getValue(API_CONFIG,{url:'',key:''}) || {url:'',key:''}; }
+      const API_LOG_LIMIT=100;
+      let apiLog=[], apiLogSequence=0, lastDiagnostics=null;
+      function apiHostLabel(cfg=getApiConfig()){
+        if(!cfg||!cfg.url)return 'не настроен';
+        try{const u=new URL(cfg.url);return u.origin+(u.pathname&&u.pathname!=='/'?u.pathname:'');}catch(e){return 'некорректный адрес'}
+      }
+      function recordApiRequest(entry){
+        apiLog.push({id:++apiLogSequence,at:Date.now(),...entry});
+        if(apiLog.length>API_LOG_LIMIT)apiLog.splice(0,apiLog.length-API_LOG_LIMIT);
+        try{window.dispatchEvent(new Event('twh-api-log-changed'));}catch(e){}
+      }
+      function clearApiLog(){
+        apiLog=[];
+        try{window.dispatchEvent(new Event('twh-api-log-changed'));}catch(e){}
+      }
+      function apiLogStats(requests=apiLog){
+        const failures=requests.filter(item=>!item.ok).length;
+        const durations=requests.map(item=>item.durationMs).filter(Number.isFinite);
+        return {
+          total:requests.length,
+          failures,
+          avgMs:durations.length?Math.round(durations.reduce((sum,value)=>sum+value,0)/durations.length):0,
+          maxMs:durations.length?Math.max(...durations):0,
+          last:requests.length?requests[requests.length-1]:null
+        };
+      }
+      function debugInfo(){
+        const cfg=getApiConfig(),requests=apiLog.slice();
+        return {
+          version:TWH_VERSION,
+          configured:!!(cfg.url&&cfg.key),
+          host:apiHostLabel(cfg),
+          activeProfile:activeProfile===null||activeProfile===undefined?null:String(activeProfile),
+          syncBusy,
+          sync:syncMessage||'ещё не запускалась',
+          pendingOps:pendingOps().length,
+          restart:restartPendingState(),
+          minerError,
+          minerCount:minerNames===null?null:minerNames.size,
+          requests,
+          stats:apiLogStats(requests),
+          diagnostics:lastDiagnostics
+        };
+      }
       // Arbitrary HTTPS API servers are supported, but Twitch origins are forbidden so the API key is never sent to Twitch.
       function isForbiddenApiHost(url){
         const hostname=String(url.hostname||'').toLowerCase().replace(/^\[|\]$/g,'').replace(/\.$/,'');
         return hostname==='twitch.tv'||hostname.endsWith('.twitch.tv');
       }
-      function apiRequest(method,path,body){
+      function apiRequest(method,path,body,source='меню'){
         const cfg=getApiConfig();
+        const started=Date.now(), startedMs=performance.now();
+        const requestMethod=String(method||'GET').toUpperCase(), requestPath=String(path||'');
+        const requestProfile=activeProfile===null||activeProfile===undefined?null:String(activeProfile);
+        const requestSource=source||'меню';
         return new Promise((resolve,reject)=>{
+          let timer=null, finished=false, request;
+          const finish=(ok,value,status=null)=>{
+            if(finished)return;
+            finished=true;
+            if(timer)clearTimeout(timer);
+            const numericStatus=status===null||status===undefined||!Number.isFinite(Number(status))?null:Number(status);
+            recordApiRequest({
+              at:started,
+              method:requestMethod,
+              path:requestPath,
+              source:requestSource,
+              profile:requestProfile,
+              ok,
+              status:numericStatus,
+              durationMs:Math.max(0,Math.round(performance.now()-startedMs)),
+              error:ok?'':String(value&&value.message?value.message:value)
+            });
+            ok?resolve(value):reject(value);
+          };
           try {
             const url=new URL(cfg.url);
             if(!cfg.key || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Укажите адрес API и ключ в настройках');
             if(isForbiddenApiHost(url)) throw Error('API-ключ нельзя отправлять на Twitch');
             if(url.protocol!=='https:' && !['localhost','127.0.0.1','[::1]'].includes(url.hostname)) throw Error('Для удалённого сервера нужен HTTPS или SSH-туннель');
             const base=url.href.replace(/\/$/,'');
-            let finished=false,request; const finish=(fn,value)=>{if(!finished){finished=true;clearTimeout(timer);fn(value);}};
-            const timer=setTimeout(()=>{finish(reject,Error('Превышено время ожидания API'));if(request&&request.abort)request.abort()},15000);
-            request=GM_xmlhttpRequest({method,url:base+path,anonymous:true,redirect:'error',headers:{'X-API-Key':cfg.key,'Content-Type':'application/json',...(activeProfile===null?{}:{'X-Profile-Id':String(activeProfile)})},data:body===undefined?undefined:JSON.stringify(body),
-              onload:r=>{ let data; try {data=JSON.parse(r.responseText);} catch {return finish(reject,Error('API вернул некорректный JSON'));} if(r.status<200||r.status>=300) return finish(reject,Error(`API ${r.status}: ${data.error||'ошибка'}`)); finish(resolve,data);},
-              onerror:()=>finish(reject,Error('Нет соединения с API')),onabort:()=>finish(reject,Error('Запрос отменён'))});
-          } catch(err){reject(err);}
+            timer=setTimeout(()=>{const timeoutError=Error('Превышено время ожидания API');finish(false,timeoutError);if(request&&request.abort)request.abort()},15000);
+            request=GM_xmlhttpRequest({method:requestMethod,url:base+requestPath,anonymous:true,redirect:'error',headers:{'X-API-Key':cfg.key,'Content-Type':'application/json',...(activeProfile===null?{}:{'X-Profile-Id':String(activeProfile)})},data:body===undefined?undefined:JSON.stringify(body),
+              onload:r=>{ let data; try {data=JSON.parse(r.responseText);} catch {return finish(false,Error('API вернул некорректный JSON'),r.status);} if(r.status<200||r.status>=300) return finish(false,Error(`API ${r.status}: ${data&&data.error||'ошибка'}`),r.status); finish(true,data,r.status);},
+              onerror:()=>finish(false,Error('Нет соединения с API')),onabort:()=>finish(false,Error('Запрос отменён'))});
+          } catch(err){finish(false,err);}
         });
       }
       function sameMinerNames(a,b){
@@ -1492,11 +1597,11 @@ example_channel`,
       function notifyMinerChanged(){try{window.dispatchEvent(new Event('twh-miner-changed'))}catch(e){}}
       async function refreshMiner(){
         const id=++minerSequence;
-        try { const data=await apiRequest('GET','/v1/channels'); if(!Array.isArray(data.channels))throw Error('Неожиданный формат каналов API'); const names=new Set(); for(const c of data.channels){if(typeof c.login!=='string')throw Error('Некорректный канал API');names.add(c.login.toLowerCase());} if(id===minerSequence){const changed=!sameMinerNames(minerNames,names);minerNames=names;minerError='';ll();h();if(changed)notifyMinerChanged();} }
+        try { const data=await apiRequest('GET','/v1/channels',undefined,'майнер'); if(!Array.isArray(data.channels))throw Error('Неожиданный формат каналов API'); const names=new Set(); for(const c of data.channels){if(typeof c.login!=='string')throw Error('Некорректный канал API');names.add(c.login.toLowerCase());} if(id===minerSequence){const changed=!sameMinerNames(minerNames,names);minerNames=names;minerError='';ll();h();if(changed)notifyMinerChanged();} }
         catch(e){if(id===minerSequence){const changed=minerNames!==null;minerNames=null;minerError='Не удалось получить список майнера: '+e.message;ll();h();if(changed)notifyMinerChanged();}}
         const pending=restartPendingState();
         if(id===minerSequence&&pending.required&&pending.logins.length){
-          try { const online=await apiRequest('GET','/v1/online'); const active=new Set((Array.isArray(online.channels)?online.channels:[]).map(c=>String(c.login||'').toLowerCase())); const left=pending.logins.filter(x=>!active.has(x)); if(left.length!==pending.logins.length){ if(left.length)saveRestartPending({required:true,logins:left}); else clearRestartPending(); } } catch(e){}
+          try { const online=await apiRequest('GET','/v1/online',undefined,'майнер'); const active=new Set((Array.isArray(online.channels)?online.channels:[]).map(c=>String(c.login||'').toLowerCase())); const left=pending.logins.filter(x=>!active.has(x)); if(left.length!==pending.logins.length){ if(left.length)saveRestartPending({required:true,logins:left}); else clearRestartPending(); } } catch(e){}
         }
       }
       const OP_PREFIX='twh.api.op.v2.';
@@ -1523,31 +1628,31 @@ example_channel`,
         try {
           migrateOldQueue();
           const cfg=getApiConfig();
-          const status=await apiRequest('GET','/v1/profiles/status');
+          const status=await apiRequest('GET','/v1/profiles/status',undefined,'фон');
           if(status.active!==null && GM_getValue(API_SEED,'')!==cfg.url && (r.size||d.size)) throw Error('Локальные списки ещё не синхронизированы с этим сервером. Автоматический перенос в профиль остановлен');
           if(GM_getValue(API_SEED,'')!==cfg.url){
             const black=[...d], white=[...r].filter(x=>!d.has(x));
             const all=[...white.map(x=>[x,'white']),...black.map(x=>[x,'black'])];
-            for(let i=0;i<all.length;i+=200){let chunk=all.slice(i,i+200);await apiRequest('POST','/v1/lists/import',{white:chunk.filter(x=>x[1]==='white').map(x=>x[0]),black:chunk.filter(x=>x[1]==='black').map(x=>x[0])});}
+            for(let i=0;i<all.length;i+=200){let chunk=all.slice(i,i+200);await apiRequest('POST','/v1/lists/import',{white:chunk.filter(x=>x[1]==='white').map(x=>x[0]),black:chunk.filter(x=>x[1]==='black').map(x=>x[0])},'фон');}
             GM_setValue(API_SEED,cfg.url);
           }
           if(status.active!==null){ if(activeProfile!==status.active){apiCache={};apiSelections={};retentionCache={};window.dispatchEvent(new Event('twh-profile-changed'));} activeProfile=status.active; GM_setValue('twh.profile.active.v1',activeProfile); }
           for(const op of pendingOps()){
             if(status.active!==null && op.profile!==activeProfile) continue;
-            await apiRequest('PUT','/v1/lists/'+encodeURIComponent(op.login),{list:op.list,operation_id:op.id});
+            await apiRequest('PUT','/v1/lists/'+encodeURIComponent(op.login),{list:op.list,operation_id:op.id},'фон');
             GM_deleteValue(op.key);
           }
           // Transfer the old local dates once, before profile switching is allowed.
           if(GM_getValue('twh.profile.dates-migrated.v1','')!==cfg.url){
-            const current=await apiRequest('GET','/v1/lists'),dates={};
+            const current=await apiRequest('GET','/v1/lists',undefined,'фон'),dates={};
             for(const name of current.white||[]){const local=GM_getValue(whiteOrderPrefix+name,null);if(local&&Number.isSafeInteger(local.time))dates[name]=local.time;}
             if(status.date_migration_open===false && GM_listValues().some(k=>k.startsWith(whiteOrderPrefix))){
               const key='twh.profile.legacy-dates-backup.v1';const existing=GM_getValue(key,{})||{},all={};for(const k of GM_listValues())if(k.startsWith(whiteOrderPrefix)){const v=GM_getValue(k,null);if(v&&Number.isSafeInteger(v.time))all[k.slice(whiteOrderPrefix.length)]=v.time;}GM_setValue(key,{...existing,...all});
-            }else if(Object.keys(dates).length)await apiRequest('POST','/v1/lists/white-dates',{dates});
+            }else if(Object.keys(dates).length)await apiRequest('POST','/v1/lists/white-dates',{dates},'фон');
             GM_setValue('twh.profile.dates-migrated.v1',cfg.url);
           }
-          if(status.active===null){const initial=await apiRequest('GET','/v1/profiles');activeProfile=initial.active;GM_setValue('twh.profile.active.v1',activeProfile);}
-          const data=await apiRequest('GET','/v1/lists');
+          if(status.active===null){const initial=await apiRequest('GET','/v1/profiles',undefined,'фон');activeProfile=initial.active;GM_setValue('twh.profile.active.v1',activeProfile);}
+          const data=await apiRequest('GET','/v1/lists',undefined,'фон');
           if(data.active!==activeProfile) throw Error('Профиль изменился. Повторите синхронизацию');
           if(!Array.isArray(data.white)||!Array.isArray(data.black)) throw Error('Неожиданный формат списков API');
           GM_setValue('twh.white.server-order.v1',data.white);
@@ -1588,8 +1693,8 @@ example_channel`,
             if(minerNames===null)throw Error(minerError||'Нет данных майнера');
             if(minerNames.has(login.toLowerCase())!==armed)throw Error('Канал уже изменился. Проверьте состояние и повторите.');
             let result;
-            if(armed) result=await apiRequest('DELETE','/v1/channels/'+encodeURIComponent(login));
-            else result=await apiRequest('POST','/v1/channels',{login,make_predictions:false,follow_raid:true,claim_drops:true,watch_streak:true});
+            if(armed) result=await apiRequest('DELETE','/v1/channels/'+encodeURIComponent(login),undefined,'меню');
+            else result=await apiRequest('POST','/v1/channels',{login,make_predictions:false,follow_raid:true,claim_drops:true,watch_streak:true},'меню');
             if(result&&result.restart_required){ if(armed)removeRestartPendingLogin(login); else markRestartRequired([login]); }
             delete apiCache.channels; delete apiCache.miner; delete apiCache.alerts;
             await refreshMiner();
@@ -1603,11 +1708,11 @@ example_channel`,
       }
       function ProfilesPanel(){
         const [data,setData]=(0,g.useState)(null), [name,setName]=(0,g.useState)(''), [error,setError]=(0,g.useState)(''), [note,setNote]=(0,g.useState)(''), [busy,setBusy]=(0,g.useState)(false);
-        async function load(){try{await syncLists();const status=await apiRequest('GET','/v1/profiles/status');if(status.active===null&&syncMessage.startsWith('Не удалось'))throw Error(syncMessage);setData(await apiRequest('GET','/v1/profiles'));if(syncMessage.startsWith('Не удалось'))setError(syncMessage);else setError('')}catch(e){setError(e.message)}}
+        async function load(){try{await syncLists();const status=await apiRequest('GET','/v1/profiles/status',undefined,'профили');if(status.active===null&&syncMessage.startsWith('Не удалось'))throw Error(syncMessage);setData(await apiRequest('GET','/v1/profiles',undefined,'профили'));if(syncMessage.startsWith('Не удалось'))setError(syncMessage);else setError('')}catch(e){setError(e.message)}}
         (0,g.useEffect)(()=>{load()},[]);
         async function act(method,path,body){
           setBusy(true);setError('');setNote('');
-          try{const result=await apiRequest(method,path,body); if(result.active!==undefined){activeProfile=result.active;GM_setValue('twh.profile.active.v1',activeProfile);apiCache={};apiSelections={};retentionCache={};window.dispatchEvent(new Event('twh-profile-changed'));await syncLists();await refreshMiner();if(result.restart_required)markRestartRequired(minerNames?[...minerNames]:[]);else clearRestartPending();setNote(result.restart_required?'Профиль включён. Перезапустите майнер вручную.':'Профиль уже активен.');} else setNote('Сохранено.');await load();return true;}catch(e){setError(e.message);return false}finally{setBusy(false)}
+          try{const result=await apiRequest(method,path,body,'профили'); if(result.active!==undefined){activeProfile=result.active;GM_setValue('twh.profile.active.v1',activeProfile);apiCache={};apiSelections={};retentionCache={};window.dispatchEvent(new Event('twh-profile-changed'));await syncLists();await refreshMiner();if(result.restart_required)markRestartRequired(minerNames?[...minerNames]:[]);else clearRestartPending();setNote(result.restart_required?'Профиль включён. Перезапустите майнер вручную.':'Профиль уже активен.');} else setNote('Сохранено.');await load();return true;}catch(e){setError(e.message);return false}finally{setBusy(false)}
         }
         async function create(e){e.preventDefault();const n=name.trim();if(!n){setError('Введите название профиля.');return;}if(await act('POST','/v1/profiles',{name:n}))setName('');}
         const activate=async p=>{if(p.id===data.active)return;await syncLists();if(pendingOps().some(op=>op.profile===activeProfile)){setError('Сначала синхронизируйте ожидающие изменения текущего профиля.');return;}await act('POST','/v1/profiles/'+p.id+'/activate',{});};
@@ -1625,6 +1730,7 @@ example_channel`,
         const optionVersions=(0,g.useRef)({});
         const [interval,setIntervalText]=(0,g.useState)(''); const [globalMode,setGlobalMode]=(0,g.useState)('no');
         const [logs,setLogs]=(0,g.useState)(''); const [lines,setLines]=(0,g.useState)('100'); const [logSource,setLogSource]=(0,g.useState)('file');
+        const [,setApiLogTick]=(0,g.useState)(0); const [logFilter,setLogFilter]=(0,g.useState)('all');
         const seq=(0,g.useRef)(0), mounted=(0,g.useRef)(true), selectedRef=(0,g.useRef)(''); selectedRef.current=selected;
         (0,g.useEffect)(()=>()=>{mounted.current=false;seq.current++},[]);
         const safe=fn=>{if(mounted.current)fn();};
@@ -1632,14 +1738,15 @@ example_channel`,
           const id=++seq.current; safe(()=>setBusy(true)); safe(()=>setError(''));
           try{
             let result;
-            if(tab==='miner') result={config:await apiRequest('GET','/v1/channels')};
-            else if(tab==='general') result={settings:await apiRequest('GET','/v1/settings')};
-            else if(tab==='diagnostics') result={diagnostics:await apiRequest('GET','/v1/diagnostics')};
+            if(tab==='miner') result={config:await apiRequest('GET','/v1/channels',undefined,'меню')};
+            else if(tab==='general') result={settings:await apiRequest('GET','/v1/settings',undefined,'меню')};
+            else if(tab==='diagnostics') result={diagnostics:await apiRequest('GET','/v1/diagnostics',undefined,'меню')};
             else {
-              const chosen=selected; const [snap,config,online,options]=await Promise.all([apiRequest('GET','/v1/snapshots'),apiRequest('GET','/v1/channels'),apiRequest('GET','/v1/online'),tab==='alerts'&&chosen?apiRequest('GET','/v1/channels/'+encodeURIComponent(chosen)+'/notifications').catch(()=>null):Promise.resolve(null)]);
+              const chosen=selected; const [snap,config,online,options]=await Promise.all([apiRequest('GET','/v1/snapshots',undefined,'меню'),apiRequest('GET','/v1/channels',undefined,'меню'),apiRequest('GET','/v1/online',undefined,'меню'),tab==='alerts'&&chosen?apiRequest('GET','/v1/channels/'+encodeURIComponent(chosen)+'/notifications',undefined,'меню').catch(()=>null):Promise.resolve(null)]);
               result={snap,config,online}; if(options&&id===seq.current&&selectedRef.current===chosen) safe(()=>setChannelOptions({...options,__login:chosen}));
             }
             if(id!==seq.current)return;
+            if(tab==='diagnostics')lastDiagnostics=result.diagnostics;
             apiCache[tab]=result; safe(()=>setCache(result));
             if(tab==='general'){safe(()=>setIntervalText(String(result.settings.interval))); safe(()=>setGlobalMode(result.settings.retention_global));}
           } catch(e){if(id===seq.current)safe(()=>setError(e.message));}
@@ -1656,7 +1763,7 @@ example_channel`,
           const poll=async()=>{
             if(!alive||pending||document.visibilityState!=='visible')return;
             pending=true;const id=seq.current;
-            try{const snap=await apiRequest('GET','/v1/snapshots');if(!Array.isArray(snap.channels))throw Error('Некорректный ответ о каналах');
+            try{const snap=await apiRequest('GET','/v1/snapshots',undefined,'фон');if(!Array.isArray(snap.channels))throw Error('Некорректный ответ о каналах');
               if(alive&&id===seq.current){setPollError('');setCache(prev=>{if(!prev)return prev;const result={...prev,snap};apiCache[tab]=result;return result})}
             }catch(e){if(alive&&id===seq.current)setPollError('Не удалось обновить данные: '+e.message)}finally{pending=false}
           };
@@ -1664,29 +1771,117 @@ example_channel`,
           return()=>{alive=false;clearInterval(timer);document.removeEventListener('visibilitychange',visible)};
         },[tab]);
         (0,g.useEffect)(()=>{if(tab!=='general')return;const reload=()=>load();window.addEventListener('twh-api-config-updated',reload);return()=>window.removeEventListener('twh-api-config-updated',reload)},[tab]);
+        (0,g.useEffect)(()=>{if(tab!=='diagnostics')return;const changed=()=>setApiLogTick(value=>value+1);window.addEventListener('twh-api-log-changed',changed);return()=>window.removeEventListener('twh-api-log-changed',changed)},[tab]);
         (0,g.useEffect)(()=>{
           if(tab!=='alerts'||!selected){setChannelOptions(null);return;}
           let alive=true;const version=optionVersions.current[selected]||0;setChannelOptions(null);
-          apiRequest('GET','/v1/channels/'+encodeURIComponent(selected)+'/notifications').then(x=>{if(alive&&version===(optionVersions.current[selected]||0)){setChannelOptions({...x,__login:selected});}}).catch(e=>{if(alive&&!/^API 404\b/.test(e.message||''))setError(e.message)});
+          apiRequest('GET','/v1/channels/'+encodeURIComponent(selected)+'/notifications',undefined,'меню').then(x=>{if(alive&&version===(optionVersions.current[selected]||0)){setChannelOptions({...x,__login:selected});}}).catch(e=>{if(alive&&!/^API 404\b/.test(e.message||''))setError(e.message)});
           return ()=>{alive=false};
         },[tab,selected]);
         async function mutate(method,path,body,confirmText){
           if(confirmText&&!window.confirm(confirmText)) return false;
           seq.current++;setBusy(true);setError('');setNotice('');
-          try{const result=await apiRequest(method,path,body); if(path==='/v1/miner/restart')clearRestartPending(); else if(result&&result.restart_required){ if(method==='DELETE'&&path.startsWith('/v1/channels/'))removeRestartPendingLogin(decodeURIComponent(path.slice('/v1/channels/'.length))); else if((method==='POST'||method==='PATCH')&&/^\/v1\/channels(\/|$)/.test(path)&&body&&body.login){ if(method==='PATCH'){const old=decodeURIComponent(path.slice('/v1/channels/'.length)); if(old!==body.login)removeRestartPendingLogin(old);} markRestartRequired([body.login]); } else markRestartRequired([]); } if(tab==='miner'){await refreshMiner();await syncLists();} await load();safe(()=>setNotice(tab==='miner'?(path==='/v1/miner/restart'?'Майнер перезапущен.':'Сохранено. Для применения перезапустите майнер.'):result.restart_required?'Сохранено. Для применения перезапустите майнер.':result.status==='requested'?'Чтение лога запрошено.':''));return true;} catch(e){safe(()=>setError(e.message));safe(()=>setBusy(false));return false;}
+          try{const result=await apiRequest(method,path,body,'меню'); if(path==='/v1/miner/restart')clearRestartPending(); else if(result&&result.restart_required){ if(method==='DELETE'&&path.startsWith('/v1/channels/'))removeRestartPendingLogin(decodeURIComponent(path.slice('/v1/channels/'.length))); else if((method==='POST'||method==='PATCH')&&/^\/v1\/channels(\/|$)/.test(path)&&body&&body.login){ if(method==='PATCH'){const old=decodeURIComponent(path.slice('/v1/channels/'.length)); if(old!==body.login)removeRestartPendingLogin(old);} markRestartRequired([body.login]); } else markRestartRequired([]); } if(tab==='miner'){await refreshMiner();await syncLists();} await load();safe(()=>setNotice(tab==='miner'?(path==='/v1/miner/restart'?'Майнер перезапущен.':'Сохранено. Для применения перезапустите майнер.'):result.restart_required?'Сохранено. Для применения перезапустите майнер.':result.status==='requested'?'Чтение лога запрошено.':''));return true;} catch(e){safe(()=>setError(e.message));safe(()=>setBusy(false));return false;}
         }
         function saveConfig(){
           try{const u=new URL(cfg.url);if(!/^https?:$/.test(u.protocol)||u.username||u.password||u.search||u.hash||!cfg.key)throw Error('Введите корректный адрес и ключ');
             if(isForbiddenApiHost(u))throw Error('API-ключ нельзя отправлять на Twitch');
             if(u.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(u.hostname))throw Error('Нужен HTTPS или SSH-туннель на localhost');
             const newUrl=u.href.replace(/\/$/,'');const previous=getApiConfig().url;if(previous&&previous!==newUrl&&(pendingOps().length||Object.keys(GM_getValue(API_QUEUE,{})||{}).length))throw Error('Есть несинхронизированные изменения списков. Сначала восстановите соединение с прежним сервером.');
-            GM_setValue(API_CONFIG,{url:newUrl,key:cfg.key});if(previous!==newUrl){activeProfile=null;GM_setValue('twh.profile.active.v1',null)}apiCache={};retentionCache={};minerNames=null;minerError='';minerSequence++;ll();if(S?.host.isConnected)refreshMiner();window.dispatchEvent(new Event('twh-api-config-updated'));setError('Сохранено. Откройте нужную вкладку.'); syncLists().catch(()=>{});
+            GM_setValue(API_CONFIG,{url:newUrl,key:cfg.key});if(previous!==newUrl){activeProfile=null;GM_setValue('twh.profile.active.v1',null)}apiCache={};retentionCache={};lastDiagnostics=null;minerNames=null;minerError='';minerSequence++;ll();if(S?.host.isConnected)refreshMiner();window.dispatchEvent(new Event('twh-api-config-updated'));setError('Сохранено. Откройте нужную вкладку.'); syncLists().catch(()=>{});
           }catch(e){setError(e.message)}
         }
         if(tab==='api-config')return el('div',null,el('p',{className:'hint'},'Удалённый сервер — только HTTPS. Для SSH-туннеля используйте http://127.0.0.1:8765.'),el('label',null,'Адрес API',el('input',{value:cfg.url,placeholder:'http://127.0.0.1:8765',onChange:e=>setCfg({...cfg,url:e.target.value})})),el('label',null,'API-ключ',el('input',{type:'password',value:cfg.key,autoComplete:'off',onChange:e=>setCfg({...cfg,key:e.target.value})})),btn('Сохранить',saveConfig,false,'save'),el('p',{className:'hint'},'Ключ хранится в Tampermonkey; не передавайте его другим.'),error&&el('div',{className:'notice',role:'status'},error));
         const top=null;
         const msg=el(g.default.Fragment,null,error&&el('div',{className:'notice error',role:'alert'},error,' ',btn('Повторить',load,busy,'refresh')),pollError&&el('div',{className:'notice error',role:'alert'},pollError),notice&&el('div',{className:'notice',role:'status'},notice));
         const optionReady=tab==='alerts'&&!!selected&&channelOptions?.__login===selected;
+        if(tab==='diagnostics'){
+          const info=debugInfo(), diag=cache&&cache.diagnostics?cache.diagnostics:null;
+          const stats=info.stats, last=stats.last;
+          const lastLabel=last?`${last.method} ${last.path} → ${last.ok?String(last.status??'OK'):(last.status&&(last.status<200||last.status>=300)?'HTTP '+last.status:'ошибка')} · ${last.durationMs} мс`:'—';
+          const syncLabel=info.syncBusy?'выполняется':info.sync;
+          const minerLabel=info.minerError||(info.minerCount===null?'нет данных':'каналов: '+info.minerCount);
+          const restartLabel=info.restart.required?(info.restart.logins.length?'нужен: '+info.restart.logins.join(', '):'нужен'):'не требуется';
+          const profileLabel=info.activeProfile===null?'не выбран':info.activeProfile;
+          const card=item=>{const [label,value,wide]=item;return el('div',{className:wide?'debug-wide':undefined,key:label},el('span',null,label),el('b',null,value));};
+          const allRequests=info.requests.slice().reverse();
+          const shownRequests=logFilter==='all'?allRequests:allRequests.filter(item=>item.source===logFilter);
+          const requestStatus=item=>item.ok?String(item.status??'OK'):(item.status&&(item.status<200||item.status>=300)?'HTTP '+item.status:'ошибка');
+          const requestTime=item=>{try{return new Date(item.at).toLocaleTimeString('ru-RU',{hour12:false})}catch(e){return new Date(item.at).toISOString().slice(11,19)}};
+          const copy=(text,message)=>{try{GM_setClipboard(text,'text');setNotice(message)}catch(e){setError('Не удалось скопировать данные в буфер обмена')}};
+          const showLog=async()=>{let n=Number(lines);if(!Number.isInteger(n)||n<1||n>2000){setError('Введите число строк от 1 до 2000');return;}try{const x=await apiRequest('GET','/v1/miner/logs?source='+logSource+'&lines='+n,undefined,'меню');setLogs(x.logs||'Лог пуст');}catch(e){setError(e.message)}};
+          const summaryCards=[
+            ['API',info.configured?'настроен':'не настроен'],
+            ['Адрес API',info.host],
+            ['Профиль',profileLabel],
+            ['Синхронизация',syncLabel],
+            ['Ожидают синхронизации',String(info.pendingOps)],
+            ['Майнер',minerLabel],
+            ['Запросов / ошибок',`${stats.total} / ${stats.failures}`],
+            ['Среднее / максимум, мс',`${stats.avgMs} / ${stats.maxMs}`],
+            ['Перезапуск майнера',restartLabel,true],
+            ['Последний запрос',lastLabel,true]
+          ];
+          const diagCards=diag?[
+            ['Статус источника',diag.source_status??'—'],
+            ['Последняя проверка',diag.last_check||'—'],
+            ['Последние данные',diag.last_data||'—'],
+            ['Догон лога',typeof diag.caught_up==='boolean'?(diag.caught_up?'да':'нет'):'—'],
+            ['Ошибок парсинга',String(diag.parse_errors??'—')],
+            ['Номер сканирования',String(diag.scan_seq??'—')],
+            ['Очередь уведомлений',String(diag.outbox_count??'—')],
+            ['Хранение логов, дней',String(diag.log_retention_days??'—')],
+            ['Удаление архивов',diag.delete_result||'—',true]
+          ]:[];
+          const requestItems=shownRequests.map(item=>el('div',{className:'debug-request',key:item.id,role:'listitem'},
+            el('div',{className:'debug-request-head'},
+              el('span',{className:'debug-method'},item.method),
+              el('code',{className:'debug-path'},item.path),
+              el('span',{className:'debug-status '+(item.ok?'ok':'error')},requestStatus(item))),
+            el('div',{className:'debug-request-meta'},
+              el('span',null,requestTime(item)),
+              el('span',{className:'debug-source'},item.source),
+              el('span',null,item.durationMs+' мс'),
+              item.profile&&el('span',null,'профиль '+item.profile)),
+            item.error&&el('div',{className:'debug-request-error'},item.error)));
+          return el('section',{className:'api-section'},top,msg,
+            el('h3',null,'API и синхронизация'),
+            el('p',{className:'hint'},'Текущее состояние подключения и локальной очереди. API-ключ не показывается и не записывается в журнал.'),
+            el('div',{className:'debug-grid'},...summaryCards.map(card)),
+            el('h3',null,'Журнал запросов API'),
+            el('p',{className:'hint'},'Только запросы этого userscript: метод, путь, статус, длительность, профиль и источник. Заголовки, тело и ключ не сохраняются; хранится до 100 записей, журнал сбрасывается при перезагрузке.'),
+            el('div',{className:'debug-toolbar'},
+              el('label',null,'Источник',
+                el('select',{'aria-label':'Источник запросов',value:logFilter,onChange:e=>setLogFilter(e.target.value)},
+                  el('option',{value:'all'},'Все'),
+                  el('option',{value:'меню'},'Меню'),
+                  el('option',{value:'профили'},'Профили'),
+                  el('option',{value:'майнер'},'Майнер'),
+                  el('option',{value:'фон'},'Фон'))),
+              el('span',{className:'hint'},`Показано ${shownRequests.length} из ${allRequests.length}`)),
+            shownRequests.length?el('div',{className:'debug-requests',role:'list','aria-label':'Журнал запросов API'},...requestItems):el('p',{className:'hint'},allRequests.length?'Нет запросов для выбранного источника.':'Запросов ещё не было.'),
+            el('div',{className:'actions'},
+              btn('Копировать запросы',()=>copy(JSON.stringify(shownRequests.map(item=>({time:new Date(item.at).toISOString(),source:item.source,method:item.method,path:item.path,status:item.status,ok:item.ok,duration_ms:item.durationMs,profile:item.profile,error:item.error||undefined})),null,2),'Журнал запросов скопирован.'),!shownRequests.length,'copy'),
+              btn('Очистить запросы',()=>{clearApiLog();setNotice('Журнал запросов очищен.');},!allRequests.length,'trash')),
+            el('h3',null,'Состояние бота'),
+            el('p',{className:'hint'},'Состояние источника и сбора данных; API-ключ не включается.'),
+            !cache&&busy&&el('p',{className:'hint'},'Загрузка диагностики…'),
+            !cache&&!busy&&!error&&el('p',{className:'hint'},'Диагностика недоступна. Проверьте настройки API.'),
+            diag&&el(g.default.Fragment,null,
+              el('div',{className:'debug-grid'},...diagCards.map(card)),
+              el('details',{className:'debug-details'},el('summary',null,'Сырой JSON диагностики'),el('pre',{className:'debug-output'},JSON.stringify(diag,null,2)))),
+            el('div',{className:'actions'},
+              btn('Обновить диагностику',load,busy,'refresh'),
+              btn('Прочитать лог сейчас',()=>mutate('POST','/v1/refresh'),busy,'refresh'),
+              btn('Копировать диагностику',()=>{if(diag)copy(JSON.stringify(diag,null,2),'Диагностика скопирована.')},!diag,'copy')),
+            el('h3',null,'Логи майнера'),
+            el('p',{className:'hint'},'Логи могут содержать секреты. Не пересылайте их без проверки.'),
+            el('div',{className:'grid'},
+              el('label',null,'Источник',el('select',{value:logSource,onChange:e=>setLogSource(e.target.value)},el('option',{value:'file'},'Файл лога'),el('option',{value:'docker'},'Docker stdout/stderr'))),
+              el('label',null,'Последних строк',el('input',{type:'number',min:1,max:2000,value:lines,onChange:e=>setLines(e.target.value)}))),
+            btn('Показать лог',showLog,false,'file'),
+            logs&&el('pre',{className:'debug-output'},logs));
+        }
         if(!cache)return el('div',{className:(tab==='channels'||tab==='alerts'||tab==='miner')?'api-tab':undefined},top,msg,tab==='channels'&&el('input',{placeholder:'Поиск канала',value:query,onChange:e=>setQuery(e.target.value)}),!error&&!busy&&el('p',null,'Нет данных. Настройте API.'));
         if(tab==='general'){
           const globalSelect=(label,key)=>el('label',null,label,el('select',{value:cache.settings[key]||'no',disabled:busy,onChange:e=>mutate('PATCH','/v1/settings',{[key]:e.target.value})},el('option',{value:'no'},'Выкл.'),el('option',{value:'yes'},'Вкл.')));
@@ -1699,12 +1894,6 @@ example_channel`,
             globalSelect('Уведомлять об изменении цены наград','reward_price_global'),
             globalSelect('Скрыть стандартные награды в боте','hide_default_rewards'),
             el('p',{className:'hint'},'Это общие значения. В настройках каждого канала можно выбрать общее значение или своё. При неизвестном статусе онлайна уведомление ожидает подтверждения.'));
-        }
-        if(tab==='diagnostics'){
-          return el('section',{className:'api-section'},el('h3',null,'Состояние бота'),top,msg,
-            el('p',{className:'hint'},'Состояние источника и сбора; API-ключ не включается.'),
-            el('pre',{className:'debug-output'},JSON.stringify(cache.diagnostics,null,2)),
-            el('div',{className:'actions'},btn('Прочитать лог сейчас',()=>mutate('POST','/v1/refresh'),busy,'refresh'),btn('Копировать диагностику',()=>GM_setClipboard(JSON.stringify(cache.diagnostics,null,2),'text'),false,'copy')),el('h3',null,'Логи майнера'),el('p',{className:'hint'},'Логи могут содержать секреты. Не пересылайте их без проверки.'),el('label',null,'Источник',el('select',{value:logSource,onChange:e=>setLogSource(e.target.value)},el('option',{value:'file'},'Файл лога'),el('option',{value:'docker'},'Docker stdout/stderr'))),el('label',null,'Последних строк',el('input',{type:'number',min:1,max:2000,value:lines,onChange:e=>setLines(e.target.value)})),btn('Показать лог',async()=>{let n=Number(lines);if(!Number.isInteger(n)||n<1||n>2000){setError('Введите число строк от 1 до 2000');return;}try{const x=await apiRequest('GET','/v1/miner/logs?source='+logSource+'&lines='+n);setLogs(x.logs||'Лог пуст');}catch(e){setError(e.message)}},false,'file'),logs&&el('pre',{className:'debug-output'},logs));
         }
         if(tab==='miner'){
           const cur=qo();
@@ -1733,7 +1922,7 @@ example_channel`,
         items.sort((a,b)=>(b.isPinned-a.isPinned)||(tab==='alerts'?((a.remaining===null)-(b.remaining===null)||(a.remaining??0)-(b.remaining??0)):0)||a.login.localeCompare(b.login));
         const current=items.find(c=>c.login===selected);const snap=current?.snapshot;
         const isDefaultReward=r=>{if(!snap||snap.id==null||typeof r.id!=='string')return false;const prefix=String(snap.id)+':';return r.id.startsWith(prefix)&&/^[A-Z][A-Z0-9_]*$/.test(r.id.slice(prefix.length));};
-        async function notificationChange(body){const login=selected;seq.current++;optionVersions.current[login]=(optionVersions.current[login]||0)+1;setBusy(true);setError('');try{const x=await apiRequest('PATCH','/v1/channels/'+encodeURIComponent(login)+'/notifications',body);if(mounted.current&&selectedRef.current===login)setChannelOptions({...x,__login:login});await load()}catch(e){safe(()=>{setError(e.message);setBusy(false)})}}
+        async function notificationChange(body){const login=selected;seq.current++;optionVersions.current[login]=(optionVersions.current[login]||0)+1;setBusy(true);setError('');try{const x=await apiRequest('PATCH','/v1/channels/'+encodeURIComponent(login)+'/notifications',body,'меню');if(mounted.current&&selectedRef.current===login)setChannelOptions({...x,__login:login});await load()}catch(e){safe(()=>{setError(e.message);setBusy(false)})}}
         if(tab==='alerts'){
           const canEdit=!!current&&optionReady;
           const check=(label,description,checked,onChange,disabled=false)=>el('label',{className:'api-alert-check'},
@@ -1822,7 +2011,7 @@ function sortedWhite(names){
         const rank=name=>pendingOrder.has(name)?0:order.has(name)?1:2;
         return names.sort((a,b)=>{const ar=rank(a),br=rank(b); if(ar!==br)return ar-br; if(ar===0)return pendingOrder.get(a)-pendingOrder.get(b); if(ar===1)return order.get(a)-order.get(b); const x=local.get(a),y=local.get(b);return (y?.time||0)-(x?.time||0)||(y?.sequence||0)-(x?.sequence||0)||a.localeCompare(b)});
       }
-return {enqueueList,ApiPanel,ProfilesPanel,MinerAction,sortedWhite, syncNow:syncLists, refreshMiner, minerCount:names=>minerNames===null?null:names.filter(name=>minerNames.has(name.toLowerCase())).length, minerStatus:login=>minerNames===null?'Майнер: нет данных':minerNames.has(login.toLowerCase())?'В майнере':'Не в майнере', minerError:()=>minerError, listError:()=>syncMessage.startsWith('Не удалось')||syncMessage.startsWith('Настройте')?syncMessage:'', notMining};
+return {enqueueList,ApiPanel,ProfilesPanel,MinerAction,sortedWhite, syncNow:syncLists, refreshMiner, debugInfo, minerCount:names=>minerNames===null?null:names.filter(name=>minerNames.has(name.toLowerCase())).length, minerStatus:login=>minerNames===null?'Майнер: нет данных':minerNames.has(login.toLowerCase())?'В майнере':'Не в майнере', minerError:()=>minerError, listError:()=>syncMessage.startsWith('Не удалось')||syncMessage.startsWith('Настройте')?syncMessage:'', notMining};
 })();
       function q1() {
         let [b, E] = (0, g.useState)(0), [_, z] = (0, g.useState)(!1), [D, H] = (0, g.useState)("main"), [J, ot] = (0, g.useState)(""), [L, _t] = (0, g.useState)(!1), [zt, Q] = (0, g.useState)(0), mt = G1(_);
@@ -1947,10 +2136,7 @@ return {enqueueList,ApiPanel,ProfilesPanel,MinerAction,sortedWhite, syncNow:sync
           onClick: () => {
             Ye(), ot("\u041F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B \u0437\u0430\u043F\u0443\u0449\u0435\u043D\u0430.")
           }
-        }, twhIL("scan", "Пересканировать")), g.default.createElement("button", {
-          className: "secondary",
-          onClick: mt.reset
-        }, twhIL("reset", "Сбросить панель"))), g.default.createElement(Vn, {
+        }, twhIL("scan", "Пересканировать"))), g.default.createElement(Vn, {
           label: "\u041F\u043E\u0434\u0440\u043E\u0431\u043D\u044B\u0439 \u043B\u043E\u0433",
           description: "\u0421\u043E\u0432\u043F\u0430\u0434\u0435\u043D\u0438\u044F \u0438 \u043F\u0430\u043A\u0435\u0442\u044B \u0441\u043A\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u044F.",
           checked: L,
@@ -1979,7 +2165,7 @@ return {enqueueList,ApiPanel,ProfilesPanel,MinerAction,sortedWhite, syncNow:sync
           }
         }, twhIL("trash", "Очистить лог"))), g.default.createElement("p", {
           className: "hint"
-        }, "Отчёт содержит адрес страницы, браузер, настройки и данные подробного лога. Лог: до 250 записей; сбрасывается при перезагрузке."))), D === "debug" && J && g.default.createElement("div", {
+        }, "Отчёт содержит адрес страницы, браузер, настройки, состояние API, последние запросы и диагностику; API-ключ не включается. Журналы: события — до 250 записей, API — до 100; сбрасываются при перезагрузке."))), D === "debug" && J && g.default.createElement("div", {
           className: "notice",
           role: "status"
         }, J)), g.default.createElement("button", {

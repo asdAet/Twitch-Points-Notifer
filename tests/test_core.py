@@ -267,6 +267,22 @@ class UserscriptApiHostTests(unittest.TestCase):
         self.assertLess(body.index(strip), body.index("'twitch.tv'"),
                         "trailing dot must be stripped before === 'twitch.tv' / endsWith('.twitch.tv')")
 
+    def test_userscript_debug_log_is_safe_and_versioned(self):
+        with open(self.ROOT + '/userscript/tampermonkey_script.js', encoding='utf-8') as f:
+            source = f.read()
+        version_meta = re.search(r'^// @version\s+(\S+)', source, re.M)
+        version_const = re.search(r'const TWH_VERSION = "([^"]+)";', source)
+        self.assertIsNotNone(version_meta, '@version metadata missing')
+        self.assertIsNotNone(version_const, 'TWH_VERSION constant missing')
+        self.assertEqual(version_meta.group(1), version_const.group(1))
+        logged = re.search(r'recordApiRequest\(\{(.*?)\}\);', source, re.S)
+        self.assertIsNotNone(logged, 'recordApiRequest call not found')
+        body = logged.group(1)
+        for field in ('source:requestSource', 'status:numericStatus', 'durationMs:', 'profile:requestProfile'):
+            self.assertIn(field, body)
+        for forbidden in ('cfg.key', 'X-API-Key', 'headers:', 'body:'):
+            self.assertNotIn(forbidden, body)
+
 
 class ReadmeTopologyTests(unittest.TestCase):
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
