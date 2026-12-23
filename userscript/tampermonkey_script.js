@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Watchlist
 // @namespace    twitch-watchlist-local
-// @version      1.8.2
+// @version      1.8.6
 // @description  Подсветка сохранённых каналов и удобное управление списком.
 // @match        https://www.twitch.tv/*
 // @match        https://twitch.tv/*
@@ -44,7 +44,7 @@
     D1();
     (() => {
       "use strict";
-      const TWH_VERSION = "1.8.2";
+      const TWH_VERSION = "1.8.6";
       if (document.getElementById("twh-host")) return;
       let t = "twh.nick.",
         e = "twh.black.nick.",
@@ -53,7 +53,7 @@
         a = "twh.black.settings",
         u = {
           enabled: !0,
-          chat: !1,
+          chat: !0,
           bg: "#9146ff",
           opacity: 18,
           textEnabled: !1,
@@ -269,7 +269,8 @@
         }
       }
       let yt = "data-twh-watched",
-        ge = 'a[href], [data-a-target="side-nav-title"], [data-a-target="chat-message-username"]',
+        chatTargetSel = '[data-a-target="chat-message-username"], .seventv-chat-user-username',
+        ge = `a[href], [data-a-target="side-nav-title"], ${chatTargetSel}`,
         ue = document.createElement("style");
       ue.id = "twh-style", document.head.append(ue);
 
@@ -283,8 +284,11 @@
           z = Math.max(0, Math.min(4, Number(b.borderWidth) || 0)),
           D = Math.max(0, Math.min(16, Number(b.radius) || 0)),
           H = `:root body [${yt}="${E}"][${yt}][${yt}]`,
-          J = `${b.textEnabled?`color:rgb(${Kt(b.text)}) !important;`:""}${b.weight==="bold"?"font-weight:700 !important;":""}${b.underline?"text-decoration:underline !important;":""}`;
-        return `${H}{width:fit-content !important;max-width:100% !important;background-color:rgba(${Kt(b.bg)},${_}) !important;${b.borderEnabled?`box-shadow:inset 0 0 0 ${z}px rgb(${Kt(b.border)}) !important;`:""}border-radius:${D}px !important;${J}box-decoration-break:clone;-webkit-box-decoration-break:clone;} ${H} *{${J}}`
+          J = `${b.textEnabled?`color:rgb(${Kt(b.text)}) !important;-webkit-text-fill-color:rgb(${Kt(b.text)}) !important;`:""}${b.weight==="bold"?"font-weight:700 !important;":""}${b.underline?"text-decoration:underline !important;":""}`,
+          X = b.borderEnabled ? `inset 0 0 0 ${z}px rgb(${Kt(b.border)})` : `inset 0 0 0 1px rgba(${Kt(b.bg)},${Math.min(.65,Math.max(.38,_ + .25)).toFixed(2)})`,
+          C = `${H}:is(${chatTargetSel})`,
+          P = b.textEnabled ? `${C} [data-seventv-painted-text="true"]{background-image:none !important;background-color:transparent !important;filter:none !important;}` : "";
+        return `${H}{width:fit-content !important;max-width:100% !important;background-color:rgba(${Kt(b.bg)},${_}) !important;${b.borderEnabled?`box-shadow:inset 0 0 0 ${z}px rgb(${Kt(b.border)}) !important;`:""}border-radius:${D}px !important;${J}box-decoration-break:clone;-webkit-box-decoration-break:clone;} ${H} *{${J}} ${C}{display:inline-block !important;padding:1px 6px !important;margin:0 1px !important;line-height:1.35 !important;vertical-align:baseline !important;box-shadow:${X} !important;${J}} ${C} *{${J}} ${P}`
       }
 
       function be() {
@@ -316,8 +320,15 @@
 
       function Yn(b) {
         if (!(b instanceof Element)) return;
-        if (b.matches('[data-a-target="chat-message-username"]')) {
+        if (b.matches(chatTargetSel)) {
           let z = b.getAttribute("data-a-user") || b.textContent;
+          if (b.matches(".seventv-chat-user-username")) {
+            let D = b.getAttribute("data-enhancer-real-name") || "";
+            if (D) {
+              let H = D.match(/\(@([^)]+)\)\s*$/);
+              z = H ? H[1] : D.replace(/^@/, "")
+            } else z = b.textContent
+          }
           gt(b, c.chat ? N(z) : null);
           return
         }
@@ -335,7 +346,7 @@
           login: E,
           target: _
         } = Dl(b);
-        for (let z of b.querySelectorAll(`[${yt}]`)) z !== _ && !z.matches('[data-a-target="chat-message-username"]') && gt(z, null);
+        for (let z of b.querySelectorAll(`[${yt}]`)) z !== _ && !z.matches(chatTargetSel) && gt(z, null);
         twhHideCard(b, E), b !== _ && gt(b, null), _ && gt(_, E), S?.anchor === b && ll(), b.querySelector(":scope > h1") && H1(b, E)
       }
       let Bd = location.pathname;
@@ -484,7 +495,7 @@
         childList: !0,
         characterData: !0,
         attributes: !0,
-        attributeFilter: ["href", "data-a-user", "title"]
+        attributeFilter: ["href", "data-a-user", "title", "data-enhancer-real-name"]
       }), GM_addValueChangeListener(l, (b, E, _, z) => {
         z && (y(), A("\u0421\u0418\u041D\u0425\u0420\u041E\u041D\u0418\u0417\u0410\u0426\u0418\u042F", "\u0421\u043F\u0438\u0441\u043E\u043A \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0432 \u0434\u0440\u0443\u0433\u043E\u0439 \u0432\u043A\u043B\u0430\u0434\u043A\u0435."), Ye(), ll(), h())
       }), GM_addValueChangeListener(a, (b, E, _, z) => {
@@ -521,7 +532,9 @@ a{color:#c7a3ff;text-decoration:none}a:hover{text-decoration:underline}
 header{height:56px;padding:8px 12px 8px 32px;display:flex;justify-content:space-between;align-items:center;background:var(--bg-subtle);border-bottom:1px solid var(--border);flex:none;cursor:grab;user-select:none;touch-action:none}
 header:active{cursor:grabbing}
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand-title{display:flex;align-items:center;gap:6px;min-width:0}
 .brand strong{font-size:14px;display:block;line-height:1.2;letter-spacing:.01em}
+.brand-version{flex:none;padding:0;border:0;background:transparent;color:var(--text-soft);font:600 10px/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:.01em;white-space:nowrap}
 .brand-sub{font-size:10px;letter-spacing:.1em;color:var(--text-soft);text-transform:uppercase}
 .brandmark{display:grid;place-items:center;width:30px;height:30px;background:var(--accent);color:#fff;font-weight:700;border-radius:8px;flex:none}
 .iconbtn{width:34px;height:34px;border:1px solid var(--border);background:transparent;color:var(--text-muted);border-radius:8px;font-size:20px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:none}
@@ -2042,7 +2055,7 @@ return {enqueueList,ApiPanel,ProfilesPanel,MinerAction,sortedWhite, syncNow:sync
           className: "brand"
         }, g.default.createElement("span", {
           className: "brandmark"
-        }, "W"), g.default.createElement("div", null, g.default.createElement("strong", null, "Watchlist"), g.default.createElement("span", {
+        }, "W"), g.default.createElement("div", {className:"brand-text"}, g.default.createElement("div", {className:"brand-title"}, g.default.createElement("strong", null, "Watchlist"), g.default.createElement("span", {className:"brand-version", title:"Версия скрипта", "aria-label":"Версия "+TWH_VERSION}, "v"+TWH_VERSION)), g.default.createElement("span", {
           className: "brand-sub"
         }, "TWITCH \xB7 INSERT"))), g.default.createElement("button", {
           className: "iconbtn",
